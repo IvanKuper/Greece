@@ -308,3 +308,13 @@ footer {
 .a11y-statement-link a:hover {
   color: #c87941;
 }
+/* Tablet header (768-1023 px): the quote button wrapped to three lines and the phone numbers to two.
+   Keep the button on one line and show the phone numbers from 1024 px up. */
+.fixed.top-0.z-40 a[href="/contact"].bg-copper {
+  white-space: nowrap;
+}
+@media (max-width: 1023px) {
+  .fixed.top-0.z-40 a[href^="tel:"].text-copper {
+    display: none !important;
+  }
+}
