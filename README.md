@@ -6,6 +6,8 @@ A standalone business operating platform with the Greece marketing site, a secur
 
 ![Homepage](docs/home.png)
 
+**Stack:** Node 20+, Express 5, SQLite (better-sqlite3) with SQL migrations, vanilla JS management app, JWT + refresh sessions, TOTP and passkeys (SimpleWebAuthn), PDFKit and ExcelJS exports, Nodemailer/Resend email, Web Push, Docker on Render, GitHub Actions CI (lint, typecheck, API and browser tests).
+
 ## Start
 
 ```bash
@@ -24,8 +26,10 @@ For a new database, set `INITIAL_ADMIN_EMAIL` and a unique `INITIAL_ADMIN_PASSWO
 - `src/app.js` — application composition, security middleware, public endpoints, and compatibility layer
 - `src/auth.js` — login, refresh sessions, password reset, 2FA, lockout, device sessions, permissions, and audit helpers
 - `src/api.js` — versioned, paginated module APIs, reports, global search, dashboard, and exports
+- `src/business-os.js` — quotes, invoices, payroll, field service, files, backups, passkeys, and scheduled jobs
+- `src/mailer.js`, `src/push.js` — email (Resend or SMTP) and Web Push notifications
 - `src/db.js` — SQLite connection, migrations, roles, and seed data
-- `migrations/001_initial.sql` — normalized schema and performance indexes
+- `migrations/` — normalized schema, indexes, and later feature tables (001-006)
 - `public/crm.html`, `public/crm.js`, `public/crm.css` — responsive management workspace
 - `public/index.html`, `public/assets/` — preserved marketing frontend
 - `storage/greece.db` — local database, created automatically and excluded from source control
@@ -109,16 +113,6 @@ The live demo runs on Render (free plan) from the included `Dockerfile`.
    - `RESEND_API_KEY`, `EMAIL_FROM`, `CONTACT_EMAIL` for contact-form email (the free plan blocks SMTP ports, so use Resend there)
    - `ANTHROPIC_API_KEY` if you want the AI "Summarize account" button
 3. The free plan has no persistent disk, so the SQLite file starts empty after every restart. For real data attach a disk and set `DATABASE_PATH` (for example `/storage/greece.db`), or use the Postgres version.
-
-The included `Procfile` (`NODE_ENV=production node server.js`) also works on hosts that use one.
-
-When you want to review or undo changes, use Git. For example:
-
-```bash
-git log --oneline
-# or revert a commit
-git revert <commit-sha>
-```
 
 Terminate TLS at a reverse proxy or managed hosting platform. Passkeys require the same HTTPS origin/RP ID in production. For high write concurrency or multi-tenant deployment, the schema can be migrated to PostgreSQL without changing the REST contract.
 
