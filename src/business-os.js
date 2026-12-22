@@ -3,7 +3,6 @@
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
-const PDFDocument = require("pdfkit");
 const ExcelJS = require("exceljs");
 const { db, id, now } = require("./db");
 const {
@@ -13,9 +12,13 @@ const {
   userView,
   issueSession,
   validTotp,
+  can,
+  mayOpenFile,
+  isFileRole,
 } = require("./auth");
 const mailer = require("./mailer");
 const push = require("./push");
+const { newPdf, sendPdf } = require("./pdf");
 const root = path.join(__dirname, ".."),
   uploadDir = path.join(root, "storage", "uploads"),
   backupDir = path.join(root, "storage", "backups");
@@ -66,7 +69,7 @@ function drawInvoicePdf(doc, inv, items, cfg) {
       doc
         .fontSize(10)
         .text(
-          `${item.description}   ${item.quantity} x ${Number(item.unit_price).toFixed(2)}   ${Number(item.total).toFixed(2)} ILS`,
+          `${item.description}\n${item.quantity} x ${Number(item.unit_price).toFixed(2)}   ${Number(item.total).toFixed(2)} ILS`,
         );
   } else
     doc.fontSize(10).text("Professional staffing and maintenance services");
@@ -93,11 +96,7 @@ function drawInvoicePdf(doc, inv, items, cfg) {
 }
 function generateInvoicePdfBuffer(inv, items, cfg) {
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({
-        size: "A4",
-        margin: 48,
-        info: { Title: `Invoice ${inv.number}`, Author: cfg.company_name },
-      }),
+    const doc = newPdf(`Invoice ${inv.number}`, cfg.company_name),
       chunks = [];
     doc.on("data", (chunk) => chunks.push(chunk));
     doc.on("end", () => resolve(Buffer.concat(chunks)));
@@ -135,7 +134,7 @@ function drawQuotePdf(doc, q, items, cfg) {
       doc
         .fontSize(10)
         .text(
-          `${item.description}   ${item.quantity} x ${Number(item.unit_price).toFixed(2)}   ${Number(item.total).toFixed(2)} ILS`,
+          `${item.description}\n${item.quantity} x ${Number(item.unit_price).toFixed(2)}   ${Number(item.total).toFixed(2)} ILS`,
         );
   } else
     doc.fontSize(10).text("Professional staffing and maintenance services");
@@ -162,11 +161,7 @@ function drawQuotePdf(doc, q, items, cfg) {
 }
 function generateQuotePdfBuffer(q, items, cfg) {
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({
-        size: "A4",
-        margin: 48,
-        info: { Title: `Quote ${q.number}`, Author: cfg.company_name },
-      }),
+    const doc = newPdf(`Quote ${q.number}`, cfg.company_name),
       chunks = [];
     doc.on("data", (chunk) => chunks.push(chunk));
     doc.on("end", () => resolve(Buffer.concat(chunks)));
@@ -217,6 +212,14 @@ function notify(userId, type, title, message, link) {
     "INSERT INTO notifications(id,user_id,type,title,message,link,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
   ).run(id(), userId || null, type, title, message || "", link || "", ts, ts);
 }
+// One notice for each person whose role allows the action.
+function notifyAllowed(permission, ...notice) {
+  const people = db
+    .prepare("SELECT u.id,r.permissions FROM users u JOIN roles r ON r.id=u.role_id")
+    .all();
+  for (const p of people)
+    if (can({ permissions: safeJson(p.permissions, []) }, permission)) notify(p.id, ...notice);
+}
 async function createBackup(userId) {
   const bid = id(),
     filename = `greece-${new Date().toISOString().replace(/[:.]/g, "-")}.db`,
@@ -254,6 +257,10 @@ function businessOSRoutes(app) {
     const all = settings();
     res.json(Object.fromEntries(["company_name", "company_number", "phone", "email", "address", "hours", "privacy_email"].map((k) => [k, all[k]])));
   });
+  // The invoice, quote and transaction forms start from this rate; the people who fill them cannot read all settings.
+  app.get("/api/v1/vat-rate", authenticate, (req, res) =>
+    res.json({ vat_rate: Number(settings().vat_rate) || 0 }),
+  );
   app.get(
     "/api/v1/business-settings",
     authenticate,
@@ -265,7 +272,10 @@ function businessOSRoutes(app) {
     authenticate,
     permit("settings.update"),
     (req, res) => {
-      const value = String(req.body.value ?? "").slice(0, 2000);
+      const value = String(req.body.value ?? "").trim().slice(0, 2000);
+      // New invoices take their VAT from here: "18%" or an empty value would quietly become 0.
+      if (req.params.key === "vat_rate" && !(value && Number(value) >= 0 && Number(value) <= 100))
+        return res.status(400).json({ error: { message: "VAT must be a number between 0 and 100" } });
       db.prepare(
         "INSERT INTO business_settings(key,value,category,updated_by,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,category=excluded.category,updated_by=excluded.updated_by,updated_at=excluded.updated_at",
       ).run(
@@ -586,13 +596,15 @@ function businessOSRoutes(app) {
       const account = db
         .prepare("SELECT id FROM users WHERE lower(email)=lower(?)")
         .get(row.email);
-      notify(
-        account?.id || null,
-        "leave",
-        `Leave request ${status}`,
-        `${row.start_date} to ${row.end_date}`,
-        "/crm#portal",
-      );
+      // An employee without an account has nobody to notify; an empty user would mean everyone.
+      if (account)
+        notify(
+          account.id,
+          "leave",
+          `Leave request ${status}`,
+          `${row.start_date} to ${row.end_date}`,
+          "/crm#portal",
+        );
       audit(req, "leave." + status, "leave_request", row.id, row, { status });
       res.json({ ...row, status });
     },
@@ -695,8 +707,8 @@ function businessOSRoutes(app) {
     db.prepare(
       "INSERT INTO leave_requests(id,employee_id,leave_type,start_date,end_date,days,reason,status,created_at,updated_at) VALUES(@id,@employee_id,@leave_type,@start_date,@end_date,@days,@reason,@status,@created_at,@updated_at)",
     ).run(row);
-    notify(
-      null,
+    notifyAllowed(
+      "hr.update",
       "leave",
       "New leave request",
       `${req.user.name} requested ${row.days} day(s)`,
@@ -726,6 +738,9 @@ function businessOSRoutes(app) {
       "text/csv",
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ];
+    // An unknown role would open the file to everyone.
+    if (!isFileRole(req.body.access_role || "employee"))
+      return res.status(400).json({ error: { message: "Unknown access role" } });
     if (!allowed.includes(match[1]))
       return res
         .status(415)
@@ -773,19 +788,8 @@ function businessOSRoutes(app) {
     const doc = db
       .prepare("SELECT * FROM documents WHERE id=?")
       .get(req.params.id);
-    if (!doc) return res.sendStatus(404);
-    const ranks = {
-        read_only: 0,
-        employee: 1,
-        accountant: 2,
-        hr: 2,
-        manager: 2,
-        administrator: 3,
-        super_admin: 4,
-      },
-      needed = ranks[doc.access_role] ?? 1,
-      actual = ranks[req.user.role] ?? 0;
-    if (actual < needed)
+    if (!doc?.stored_name) return res.sendStatus(404);
+    if (!mayOpenFile(req.user, doc.access_role))
       return res
         .status(403)
         .json({ error: { message: "Your role cannot access this file" } });
@@ -833,7 +837,7 @@ function businessOSRoutes(app) {
       });
     },
   );
-  app.post("/api/v1/integrations/:provider/jobs", authenticate, (req, res) => {
+  app.post("/api/v1/integrations/:provider/jobs", authenticate, permit("crm.update"), (req, res) => {
     const provider = db
       .prepare("SELECT * FROM provider_integrations WHERE provider=?")
       .get(req.params.provider);
@@ -900,9 +904,7 @@ function businessOSRoutes(app) {
         uptimeSeconds: Math.round(start),
         memory: process.memoryUsage(),
         database: { wal: true, size: fs.statSync(db.name).size },
-        emailConfigured: Boolean(
-          process.env.SMTP_HOST && process.env.SMTP_PASS,
-        ),
+        emailConfigured: mailer.configured(),
         unresolvedEvents: db
           .prepare(
             "SELECT * FROM monitoring_events WHERE resolved_at IS NULL ORDER BY created_at DESC LIMIT 20",
@@ -1006,17 +1008,8 @@ function businessOSRoutes(app) {
           .prepare("SELECT * FROM invoice_items WHERE invoice_id=?")
           .all(inv.id),
         cfg = settings(),
-        doc = new PDFDocument({
-          size: "A4",
-          margin: 48,
-          info: { Title: `Invoice ${inv.number}`, Author: cfg.company_name },
-        });
-      res.type("application/pdf");
-      res.setHeader(
-        "Content-Disposition",
-        `inline; filename="${inv.number}.pdf"`,
-      );
-      doc.pipe(res);
+        doc = newPdf(`Invoice ${inv.number}`, cfg.company_name);
+      sendPdf(res, doc, `${inv.number}.pdf`);
       drawInvoicePdf(doc, inv, items, cfg);
       doc.end();
       audit(req, "invoice.pdf", "invoice", inv.id, null, {
@@ -1066,6 +1059,7 @@ function businessOSRoutes(app) {
       res.json({ ok: true });
     },
   );
+  const { cleaned, filled } = require("./api");
   const QUOTE_FIELDS = [
     "number",
     "customer_id",
@@ -1092,7 +1086,7 @@ function businessOSRoutes(app) {
         where += " AND (number LIKE ? OR title LIKE ? OR status LIKE ? OR notes LIKE ?)";
         params.push(...Array(4).fill(`%${req.query.search}%`));
       }
-      for (const k of ["status", "customer_id"])
+      for (const k of ["id", "status", "customer_id"])
         if (req.query[k]) {
           where += ` AND ${k}=?`;
           params.push(req.query[k]);
@@ -1117,12 +1111,7 @@ function businessOSRoutes(app) {
     authenticate,
     permit("invoices.create"),
     (req, res) => {
-      const data = Object.fromEntries(
-        QUOTE_FIELDS.filter((k) => req.body[k] !== undefined).map((k) => [
-          k,
-          req.body[k],
-        ]),
-      );
+      const data = filled(cleaned(req.body, QUOTE_FIELDS));
       if (!data.number || !data.title)
         return res
           .status(400)
@@ -1156,12 +1145,7 @@ function businessOSRoutes(app) {
       if (!before) return res.sendStatus(404);
       if (before.accepted_at) return refuseSigned(res);
       const data = {
-          ...Object.fromEntries(
-            QUOTE_FIELDS.filter((k) => req.body[k] !== undefined).map((k) => [
-              k,
-              req.body[k],
-            ]),
-          ),
+          ...cleaned(req.body, QUOTE_FIELDS),
           updated_at: now(),
         },
         keys = Object.keys(data);
@@ -1223,17 +1207,8 @@ function businessOSRoutes(app) {
           .prepare("SELECT * FROM quote_items WHERE quote_id=?")
           .all(q.id),
         cfg = settings(),
-        doc = new PDFDocument({
-          size: "A4",
-          margin: 48,
-          info: { Title: `Quote ${q.number}`, Author: cfg.company_name },
-        });
-      res.type("application/pdf");
-      res.setHeader(
-        "Content-Disposition",
-        `inline; filename="${q.number}.pdf"`,
-      );
-      doc.pipe(res);
+        doc = newPdf(`Quote ${q.number}`, cfg.company_name);
+      sendPdf(res, doc, `${q.number}.pdf`);
       drawQuotePdf(doc, q, items, cfg);
       doc.end();
       audit(req, "quote.pdf", "quote", q.id, null, { number: q.number });
@@ -1575,17 +1550,8 @@ function businessOSRoutes(app) {
           .prepare("SELECT * FROM invoice_items WHERE invoice_id=?")
           .all(inv.id),
         cfg = settings(),
-        doc = new PDFDocument({
-          size: "A4",
-          margin: 48,
-          info: { Title: `Invoice ${inv.number}`, Author: cfg.company_name },
-        });
-      res.type("application/pdf");
-      res.setHeader(
-        "Content-Disposition",
-        `inline; filename="${inv.number}.pdf"`,
-      );
-      doc.pipe(res);
+        doc = newPdf(`Invoice ${inv.number}`, cfg.company_name);
+      sendPdf(res, doc, `${inv.number}.pdf`);
       drawInvoicePdf(doc, inv, items, cfg);
       doc.end();
     },
@@ -1602,17 +1568,8 @@ function businessOSRoutes(app) {
         .get(req.params.id);
       if (!p) return res.sendStatus(404);
       const cfg = settings(),
-        doc = new PDFDocument({
-          size: "A4",
-          margin: 48,
-          info: { Title: `Payslip ${p.month} - ${p.full_name}`, Author: cfg.company_name },
-        });
-      res.type("application/pdf");
-      res.setHeader(
-        "Content-Disposition",
-        `inline; filename="payslip-${p.month}-${(p.full_name || "employee").replace(/\s+/g, "-")}.pdf"`,
-      );
-      doc.pipe(res);
+        doc = newPdf(`Payslip ${p.month} - ${p.full_name}`, cfg.company_name);
+      sendPdf(res, doc, `payslip-${p.month}-${(p.full_name || "employee").replace(/\s+/g, "-")}.pdf`);
       drawPayslipPdf(doc, p, cfg, false);
       doc.end();
       audit(req, "payroll.pdf", "payroll", p.id, null, { month: p.month });
@@ -1630,17 +1587,8 @@ function businessOSRoutes(app) {
         .all(req.params.month);
       if (!rows.length) return res.sendStatus(404);
       const cfg = settings(),
-        doc = new PDFDocument({
-          size: "A4",
-          margin: 48,
-          info: { Title: `Payslips ${req.params.month}`, Author: cfg.company_name },
-        });
-      res.type("application/pdf");
-      res.setHeader(
-        "Content-Disposition",
-        `inline; filename="payslips-${req.params.month}.pdf"`,
-      );
-      doc.pipe(res);
+        doc = newPdf(`Payslips ${req.params.month}`, cfg.company_name);
+      sendPdf(res, doc, `payslips-${req.params.month}.pdf`);
       rows.forEach((p, i) => drawPayslipPdf(doc, p, cfg, i > 0));
       doc.end();
       audit(req, "payroll.batch_pdf", "payroll", req.params.month, null, {
@@ -1749,7 +1697,8 @@ function businessOSRoutes(app) {
   );
   app.get("/api/v1/notifications/stream", authenticate, (req, res) => {
     res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache");
+    // no-transform: compression would hold the messages back until a full block is collected.
+    res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
     let last = "";
     const send = () => {
@@ -2012,7 +1961,7 @@ async function checkOverdueInvoices() {
     const today = now().slice(0, 10);
     const overdue = db
       .prepare(
-        "SELECT i.*,c.company_name,c.contact_name,c.email FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id WHERE i.status='sent' AND i.due_date IS NOT NULL AND i.due_date<?",
+        "SELECT i.*,c.company_name,c.contact_name,c.email FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id WHERE i.status='sent' AND i.due_date<>'' AND i.due_date<?",
       )
       .all(today);
     if (!overdue.length) return;
@@ -2026,23 +1975,25 @@ async function checkOverdueInvoices() {
       db.prepare(
         "UPDATE invoices SET status='overdue',updated_at=? WHERE id=?",
       ).run(now(), inv.id);
-      if (inv.email)
-        mailer
-          .sendOverdueReminder({
-            email: inv.email,
-            customerName: inv.company_name || inv.contact_name || "Customer",
-            invoiceNumber: inv.number,
-            total: inv.total,
-            dueDate: inv.due_date,
-            companyName: cfg.company_name,
-          })
-          .catch(() => {});
+      const reminder = inv.email
+        ? await mailer
+            .sendOverdueReminder({
+              email: inv.email,
+              customerName: inv.company_name || inv.contact_name || "Customer",
+              invoiceNumber: inv.number,
+              total: inv.total,
+              dueDate: inv.due_date,
+              companyName: cfg.company_name,
+            })
+            .catch((error) => ({ sent: false, reason: error.message }))
+        : { sent: false, reason: "NO_RECIPIENT" };
+      if (!reminder.sent) console.error(`Overdue reminder for ${inv.number} was not sent: ${reminder.reason}`);
       for (const admin of admins)
         notify(
           admin.id,
           "finance",
           "Invoice overdue",
-          `Invoice ${inv.number} (${inv.company_name || "customer"}) is now overdue.`,
+          `Invoice ${inv.number} (${inv.company_name || "customer"}) is now overdue.${reminder.sent ? "" : " The customer did not get a reminder email."}`,
           "/crm#invoices",
         );
     }

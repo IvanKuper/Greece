@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS quotes (
   title TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'draft',
   subtotal REAL NOT NULL DEFAULT 0,
-  vat_rate REAL NOT NULL DEFAULT 17,
+  vat_rate REAL NOT NULL DEFAULT 18,
   vat_amount REAL NOT NULL DEFAULT 0,
   total REAL NOT NULL DEFAULT 0,
   valid_until TEXT,

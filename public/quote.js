@@ -2,7 +2,7 @@ const params = new URLSearchParams(location.search);
       const token = params.get("token");
       const app = document.getElementById("app");
       const money = (v) =>
-        new Intl.NumberFormat("he-IL", { style: "currency", currency: "ILS", maximumFractionDigits: 0 }).format(Number(v || 0));
+        new Intl.NumberFormat("he-IL", { style: "currency", currency: "ILS", minimumFractionDigits: Number(v || 0) % 1 ? 2 : 0, maximumFractionDigits: 2 }).format(Number(v || 0));
       const esc = (v) =>
         String(v ?? "").replace(/[&<>'"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[c]);
       const STATUS_HE = { draft: "טיוטה", sent: "נשלח", accepted: "אושר", rejected: "נדחה", expired: "פג תוקף", converted: "הומר לחשבונית" };
