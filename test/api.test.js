@@ -168,6 +168,10 @@ test("serves public jobs and CRM shell", async () => {
   assert.match(await crm.text(), /Greece Business Platform/);
   assert.match(await crmDeep.text(), /Greece Business Platform/);
 });
+test("the demo asks search engines not to list any page", async () => {
+  for (const url of ["/", "/about", "/accessibility", "/sitemap.xml", "/no-such-page"])
+    assert.equal((await fetch(base + url)).headers.get("x-robots-tag"), "noindex", url);
+});
 test("serves a sitemap with lastmod and priority for every page", async () => {
   const r = await fetch(base + "/sitemap.xml"),
     xml = await r.text();
