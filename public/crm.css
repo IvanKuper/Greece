@@ -38,6 +38,7 @@ html[data-theme="dark"] {
   --text: #edf1fa;
   --muted: #909aaf;
   --line: #252d3d;
+  color-scheme: dark;
   --primary: #cf8350;
   --blue: #7f9fee;
   --green: #3fb58c;
