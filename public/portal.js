@@ -21,6 +21,7 @@ async function load() {
   }
   try {
     const r = await fetch(`/api/v1/public/portal/${encodeURIComponent(token)}`);
+    if (r.status !== 404 && !r.ok) throw new Error();
     if (!r.ok) {
       app.innerHTML = '<h1>האזור האישי לא נמצא</h1><p class="muted">ייתכן שהקישור שגוי. פנו אלינו לקבלת קישור מעודכן.</p>';
       return;
@@ -122,8 +123,8 @@ function renderRequestForm() {
   area.innerHTML = `
     <button class="btn-accept" id="newRequestBtn" type="button" style="width:auto;padding:10px 20px">+ פתח קריאת שירות חדשה</button>
     <div id="newRequestForm" style="display:none;margin-top:14px">
-      <div class="field"><label for="reqTitle">כותרת</label><input id="reqTitle" type="text" /></div>
-      <div class="field"><label for="reqDescription">תיאור</label><input id="reqDescription" type="text" /></div>
+      <div class="field"><label for="reqTitle">כותרת</label><input id="reqTitle" type="text" maxlength="200" /></div>
+      <div class="field"><label for="reqDescription">תיאור</label><input id="reqDescription" type="text" maxlength="5000" /></div>
       <div id="reqError"></div>
       <button class="btn-accept" id="submitRequestBtn" type="button">שלח קריאה</button>
     </div>

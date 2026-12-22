@@ -15,6 +15,7 @@ const params = new URLSearchParams(location.search);
         }
         try {
           const r = await fetch(`/api/v1/public/quotes/${encodeURIComponent(token)}`);
+          if (r.status !== 404 && !r.ok) throw new Error();
           if (!r.ok) {
             app.innerHTML = '<div class="state-icon">🔍</div><h1>הצעת המחיר לא נמצאה</h1><p class="muted">ייתכן שהקישור שגוי או שפג תוקפו.</p>';
             return;
@@ -67,7 +68,7 @@ const params = new URLSearchParams(location.search);
           area.innerHTML = `
             <div class="field">
               <label for="signedName">הקלידו את שמכם המלא כדי לאשר</label>
-              <input id="signedName" type="text" autocomplete="name" />
+              <input id="signedName" type="text" autocomplete="name" maxlength="200" />
             </div>
             <div id="error"></div>
             <div class="actions">
@@ -78,6 +79,14 @@ const params = new URLSearchParams(location.search);
           document.getElementById("acceptBtn").onclick = accept;
           document.getElementById("rejectBtn").onclick = reject;
         }
+      }
+
+      // Changed, expired or signed meanwhile: show the quote as it is now. On a busy or broken server the form stays.
+      async function showResult(r) {
+        if (r.status === 429 || r.status >= 500) throw new Error();
+        await load();
+        const error = document.getElementById("error");
+        if (!r.ok && error) error.textContent = r.status === 409 ? "ההצעה עודכנה אחרי שפתחתם אותה. בדקו את הפרטים והסכום ובחרו שוב." : "שגיאה, נסו שוב";
       }
 
       async function accept() {
@@ -96,11 +105,7 @@ const params = new URLSearchParams(location.search);
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ signed_name: name, version }),
           });
-          // Changed, expired or signed meanwhile: show the quote as it is now.
-          await load();
-          if (r.status === 409 && document.getElementById("error"))
-            document.getElementById("error").textContent = "ההצעה עודכנה אחרי שפתחתם אותה. בדקו את הפרטים והסכום ואשרו שוב.";
-          else if (!r.ok && document.getElementById("error")) document.getElementById("error").textContent = "שגיאה, נסו שוב";
+          await showResult(r);
         } catch {
           errEl.textContent = "שגיאה, נסו שוב";
           acceptBtn.disabled = rejectBtn.disabled = false;
@@ -112,9 +117,12 @@ const params = new URLSearchParams(location.search);
           rejectBtn = document.getElementById("rejectBtn");
         acceptBtn.disabled = rejectBtn.disabled = true;
         try {
-          const r = await fetch(`/api/v1/public/quotes/${encodeURIComponent(token)}/reject`, { method: "POST" });
-          if (!r.ok) throw new Error();
-          load();
+          const r = await fetch(`/api/v1/public/quotes/${encodeURIComponent(token)}/reject`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ version }),
+          });
+          await showResult(r);
         } catch {
           document.getElementById("error").textContent = "שגיאה, נסו שוב";
           acceptBtn.disabled = rejectBtn.disabled = false;

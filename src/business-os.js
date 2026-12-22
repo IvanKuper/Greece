@@ -1255,10 +1255,7 @@ function businessOSRoutes(app) {
           },
         });
       if (q.status === "draft")
-        db.prepare("UPDATE quotes SET status='sent',updated_at=? WHERE id=? AND status='draft'").run(
-          now(),
-          q.id,
-        );
+        db.prepare("UPDATE quotes SET status='sent' WHERE id=? AND status='draft'").run(q.id);
       audit(req, "quote.email", "quote", q.id, null, {
         number: q.number,
         to: q.email,
@@ -1388,6 +1385,9 @@ function businessOSRoutes(app) {
       },
     });
   });
+  // Without the version from the page (an old tab) nobody knows which price was on the screen.
+  const quoteChanged = (res) =>
+    res.status(409).json({ error: { code: "QUOTE_CHANGED", message: "This quote was updated after you opened it. Please check it again." } });
   app.post("/api/v1/public/quotes/:token/accept", (req, res) => {
     const q = db.prepare("SELECT * FROM quotes WHERE public_token=?").get(
       req.params.token,
@@ -1408,8 +1408,7 @@ function businessOSRoutes(app) {
       return res
         .status(400)
         .json({ error: { message: "Please type your name to accept" } });
-    if (req.body.version !== undefined && req.body.version !== q.updated_at)
-      return res.status(409).json({ error: { code: "QUOTE_CHANGED", message: "This quote was updated after you opened it. Please check it again." } });
+    if (req.body.version !== q.updated_at) return quoteChanged(res);
     const ts = now();
     db.prepare(
       "UPDATE quotes SET status='accepted',accepted_at=?,signed_name=?,signed_ip=?,updated_at=? WHERE id=?",
@@ -1438,6 +1437,7 @@ function businessOSRoutes(app) {
       return res
         .status(400)
         .json({ error: { message: "This quote has already been accepted" } });
+    if (req.body?.version !== q.updated_at) return quoteChanged(res);
     db.prepare("UPDATE quotes SET status='rejected',updated_at=? WHERE id=?").run(
       now(),
       q.id,

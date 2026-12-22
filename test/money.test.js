@@ -34,7 +34,7 @@ test("a signed quote becomes an invoice with exactly the signed amounts", async 
   const q = await (
     await call("accountant", "POST", "/quotes", { number: "Q-EXACT", title: "Cleaning", status: "sent", subtotal: 1234567.89, vat_rate: 18, vat_amount: 222222.22, total: 1456790.11 })
   ).json();
-  assert.equal((await s.send("POST", `/public/quotes/${q.public_token}/accept`, { signed_name: "Customer" })).status, 200);
+  assert.equal((await s.send("POST", `/public/quotes/${q.public_token}/accept`, { signed_name: "Customer", version: q.updated_at })).status, 200);
   const inv = await (await call("accountant", "POST", `/quotes/${q.id}/convert`, { number: "INV-EXACT", due_date: "" })).json();
   assert.deepEqual([inv.subtotal, inv.vat_rate, inv.vat_amount, inv.total, inv.due_date], [1234567.89, 18, 222222.22, 1456790.11, null]);
 });
@@ -72,6 +72,8 @@ test("a customer signs only the quote that was on the screen", async () => {
   await call("accountant", "PATCH", `/quotes/${q.id}`, { subtotal: 1000, vat_amount: 180, total: 1180 });
   const old = await s.send("POST", url + "/accept", { signed_name: "Customer", version: seen.version });
   assert.deepEqual([old.status, (await old.json()).error.code], [409, "QUOTE_CHANGED"]);
+  assert.equal((await s.send("POST", url + "/accept", { signed_name: "Customer" })).status, 409, "an old tab sends no version");
+  assert.equal((await s.send("POST", url + "/reject", { version: seen.version })).status, 409);
   assert.equal((await db.prepare("SELECT accepted_at FROM quotes WHERE id=?").get(q.id)).accepted_at, null);
   const now = (await (await s.send("GET", url)).json()).quote;
   assert.equal(now.total, 1180);

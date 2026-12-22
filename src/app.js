@@ -393,7 +393,8 @@ app.use(
         res.setHeader("Cache-Control", "public,max-age=31536000,immutable");
       else if (/.(webp|png|jpe?g|svg)$/.test(file) && process.env.NODE_ENV === "production")
         res.setHeader("Cache-Control", "public,max-age=2592000");
-      else if (file.endsWith(".html") || path.basename(file) === "sw.js")
+      // Unversioned scripts and styles too, so a fix reaches returning visitors at once.
+      else if (/\.(html|js|css)$/.test(file))
         res.setHeader("Cache-Control", "no-cache");
     },
   }),
