@@ -19,7 +19,7 @@ npm run dev
 - Business platform: http://localhost:3000/crm
 - API base: http://localhost:3000/api/v1
 
-For a new database, set `INITIAL_ADMIN_EMAIL` and a unique `INITIAL_ADMIN_PASSWORD` (8+ characters in development, 12+ in production) in `.env` before the first start. The application never creates a production administrator with a known default password.
+For a new database, set `INITIAL_ADMIN_EMAIL` and a unique `INITIAL_ADMIN_PASSWORD` (8+ characters in development, 12+ in production) in `.env` before the first start. The application never creates a production administrator with a known default password. Once an administrator exists, a restart never changes their password; a forgotten one is replaced through the reset email.
 
 ## Architecture
 

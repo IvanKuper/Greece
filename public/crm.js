@@ -1213,7 +1213,8 @@ async function dashboard() {
   try {
     const [x, emailStatus] = await Promise.all([
         api("/dashboard"),
-        api("/system/email-status"),
+        // Only settings managers may read the mail status; for everyone else the screen still loads.
+        user.permissions.some((p) => ["*", "settings.*"].includes(p)) ? api("/system/email-status") : { connected: true },
       ]),
       k = x.kpis,
       isMorning = new Date().getHours() < 12,
@@ -1569,7 +1570,7 @@ async function backupsView() {
   const el = $("#content");
   try {
     const rows = await api("/backups");
-    el.innerHTML = `${pageHead(title("Backups"), tr("Runs automatically once every 24 hours; the last 30 are kept. Create one on demand or retrieve a checksum-verified point-in-time copy below."), `<button class="btn" onclick="createBackup()">＋ ${tr("New backup")}</button>`)}<div class="card">${rows.map((b) => `<div class="activity-row"><div style="flex:1"><b>${escapeHtml(b.filename)}</b><small class="muted" style="display:block">${date(b.created_at)} · ${Math.round((b.size || 0) / 1024)} KB · ${escapeHtml((b.checksum || "").slice(0, 12))}</small></div><span class="badge ${escapeHtml(b.status)}">${title(b.status)}</span>${b.status === "completed" ? `<button class="btn secondary" onclick="downloadProtected('/backups/${b.id}/download','${escapeJs(b.filename)}')">${tr("Download")}</button>` : ""}</div>`).join("") || `<div class="empty">${tr("No backups yet")}</div>`}</div>`;
+    el.innerHTML = `${pageHead(title("Backups"), tr("Runs automatically once every 24 hours; the last 30 are kept. Create one on demand or retrieve a checksum-verified point-in-time copy below."), `<button class="btn" onclick="createBackup()">＋ ${tr("New backup")}</button>`)}<div class="card">${rows.map((b) => `<div class="activity-row"><div style="flex:1"><b>${escapeHtml(b.filename)}</b><small class="muted" style="display:block">${date(b.created_at)} · ${Math.round((b.size || 0) / 1024)} KB · ${escapeHtml((b.checksum || "").slice(0, 12))}</small></div><span class="badge ${escapeHtml(b.status)}">${title(b.status)}</span>${b.status === "completed" && user.permissions.includes("*") ? `<button class="btn secondary" onclick="downloadProtected('/backups/${b.id}/download','${escapeJs(b.filename)}')">${tr("Download")}</button>` : ""}</div>`).join("") || `<div class="empty">${tr("No backups yet")}</div>`}</div>`;
   } catch (e) {
     el.innerHTML = errorView(e);
   }
@@ -2400,7 +2401,7 @@ function rowActions(r, m) {
               : "";
   return (
     extra +
-    (m.readOnly
+    (m.readOnly || (current === "quotes" && r.accepted_at)
       ? ""
       : `<button class="btn secondary" onclick="openEdit('${r.id}')">${tr("Edit")}</button> <button class="btn danger" onclick="removeRecord('${r.id}')">${tr("Delete")}</button>`)
   );

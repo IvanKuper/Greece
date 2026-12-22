@@ -973,7 +973,8 @@ function businessOSRoutes(app) {
   app.get(
     "/api/v1/backups/:id/download",
     authenticate,
-    permit("settings.read"),
+    // The file holds every table, password hashes included: no role but super_admin ("*") matches this.
+    permit("backups.download"),
     (req, res) => {
       const row = db
         .prepare("SELECT * FROM backup_runs WHERE id=? AND status='completed'")
@@ -1139,6 +1140,8 @@ function businessOSRoutes(app) {
       res.status(201).json(db.prepare("SELECT * FROM quotes WHERE id=?").get(qid));
     },
   );
+  const refuseSigned = (res) =>
+    res.status(409).json({ error: { message: "A signed quote can no longer be changed. Create a new quote instead." } });
   app.patch(
     "/api/v1/quotes/:id",
     authenticate,
@@ -1146,6 +1149,7 @@ function businessOSRoutes(app) {
     (req, res) => {
       const before = db.prepare("SELECT * FROM quotes WHERE id=?").get(req.params.id);
       if (!before) return res.sendStatus(404);
+      if (before.accepted_at) return refuseSigned(res);
       const data = {
           ...Object.fromEntries(
             QUOTE_FIELDS.filter((k) => req.body[k] !== undefined).map((k) => [
@@ -1171,6 +1175,7 @@ function businessOSRoutes(app) {
     (req, res) => {
       const before = db.prepare("SELECT * FROM quotes WHERE id=?").get(req.params.id);
       if (!before) return res.sendStatus(404);
+      if (before.accepted_at) return refuseSigned(res);
       db.prepare("DELETE FROM quotes WHERE id=?").run(req.params.id);
       audit(req, "quote.delete", "quote", req.params.id, before, null);
       res.sendStatus(204);
