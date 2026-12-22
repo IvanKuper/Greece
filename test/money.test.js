@@ -1,0 +1,116 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { startOwnServer } = require("./support");
+const { visual } = require("../src/pdf");
+let s, db, call;
+test.before(async () => {
+  s = await startOwnServer();
+  ({ db, call } = s);
+});
+test.after(() => s.stop());
+
+const invoice = async (body) => {
+  const r = await call("accountant", "POST", "/invoices", { issue_date: "2026-12-01", ...body });
+  return { status: r.status, body: await r.json() };
+};
+
+test("amounts keep every agora, also when they are large", async () => {
+  const cases = [
+    // subtotal, VAT 18%, total
+    [1000, 180, 1180],
+    [1234.5, 222.21, 1456.71],
+    [0.05, 0.01, 0.06],
+    [131072.33, 23593.02, 154665.35],
+    [1234567.89, 222222.22, 1456790.11],
+    [9999999.99, 1800000, 11799999.99],
+  ];
+  for (const [i, [subtotal, vat_amount, total]] of cases.entries()) {
+    const { body } = await invoice({ number: `AG-${i}`, subtotal, vat_rate: 18, vat_amount, total });
+    assert.deepEqual([body.subtotal, body.vat_amount, body.total], [subtotal, vat_amount, total]);
+  }
+});
+
+test("a signed quote becomes an invoice with exactly the signed amounts", async () => {
+  const q = await (
+    await call("accountant", "POST", "/quotes", { number: "Q-EXACT", title: "Cleaning", status: "sent", subtotal: 1234567.89, vat_rate: 18, vat_amount: 222222.22, total: 1456790.11 })
+  ).json();
+  assert.equal((await s.send("POST", `/public/quotes/${q.public_token}/accept`, { signed_name: "Customer" })).status, 200);
+  const inv = await (await call("accountant", "POST", `/quotes/${q.id}/convert`, { number: "INV-EXACT", due_date: "" })).json();
+  assert.deepEqual([inv.subtotal, inv.vat_rate, inv.vat_amount, inv.total, inv.due_date], [1234567.89, 18, 222222.22, 1456790.11, null]);
+});
+
+test("the VAT rate for new documents is open to the people who write them", async () => {
+  assert.deepEqual(await (await call("accountant", "GET", "/vat-rate")).json(), { vat_rate: 18 });
+  await call("super_admin", "PUT", "/business-settings/vat_rate", { value: "19" });
+  assert.deepEqual(await (await call("accountant", "GET", "/vat-rate")).json(), { vat_rate: 19 });
+  for (const value of ["18%", "", "-1", "abc"]) assert.equal((await call("super_admin", "PUT", "/business-settings/vat_rate", { value })).status, 400, value);
+  assert.equal((await s.send("GET", "/vat-rate")).status, 401);
+});
+
+test("an invoice without a due date is never overdue; a late one is, and says if no reminder went out", async () => {
+  const { checkOverdueInvoices } = require("../src/business-os");
+  await invoice({ number: "NO-DUE", due_date: "", status: "sent", total: 1 });
+  await invoice({ number: "LATE", due_date: "2026-01-01", status: "sent", total: 1 });
+  await invoice({ number: "LATE-DRAFT", due_date: "2026-01-01", status: "draft", total: 1 });
+  // Saved by the old version, before blank dates became empty values.
+  await db.prepare("INSERT INTO invoices(id,number,issue_date,due_date,status,created_at,updated_at) VALUES('old','OLD-BLANK','2026-01-01','','sent','x','x')").run();
+  await checkOverdueInvoices();
+  const status = async (n) => (await db.prepare("SELECT status FROM invoices WHERE number=?").get(n)).status;
+  assert.equal(await status("NO-DUE"), "sent");
+  assert.equal(await status("OLD-BLANK"), "sent");
+  assert.equal(await status("LATE-DRAFT"), "draft");
+  assert.equal(await status("LATE"), "overdue");
+  const note = await db.prepare("SELECT message FROM notifications WHERE title='Invoice overdue' AND user_id=?").get(s.users.super_admin.id);
+  assert.match(note.message, /LATE.*did not get a reminder email/);
+});
+
+test("mistakes in a form come back as something the person can fix", async () => {
+  const blank = await invoice({ number: "BLANK-LINKS", customer_id: "", due_date: "", total: "", status: "" });
+  assert.deepEqual([blank.status, blank.body.customer_id, blank.body.total, blank.body.status], [201, null, 0, "draft"]);
+  const answer = async (promise) => {
+    const { status, body } = await promise;
+    return [status, body.error.message, body.error.field];
+  };
+  assert.deepEqual(await answer(invoice({ number: "BLANK-LINKS" })), [409, "This number or value is already in use", "number"]);
+  assert.deepEqual(await answer(invoice({ number: "NO-DATE", issue_date: "" })), [400, "A required field is missing", "issue_date"]);
+  assert.deepEqual(await answer(invoice({ number: "BAD-LINK", customer_id: "nobody" })), [400, "A linked record was not found", undefined]);
+  const customer = (await db.prepare("SELECT customer_id id FROM invoices WHERE number='INV-1001'").get()).id,
+    refused = await call("manager", "DELETE", `/customers/${customer}`);
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json()).error.message, /cannot be deleted/);
+  const broken = await fetch(s.base + "/api/v1/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: "{" });
+  assert.equal(broken.status, 400);
+});
+
+test("Hebrew in a PDF line is drawn in reading order, numbers and Latin names stay whole", () => {
+  assert.equal(visual("Invoice 12"), "Invoice 12");
+  assert.equal(visual("שלום"), "םולש");
+  assert.equal(visual("הרצל 10, תל אביב"), "ביבא לת ,10 לצרה");
+  assert.equal(visual("ניקיון (IT Support 24/7) 3 ימים"), "םימי 3 (IT Support 24/7) ןויקינ");
+  assert.equal(visual('Bill to: לוי בע"מ'), 'Bill to: מ"עב יול');
+});
+
+test("payslips, invoices and quotes with Hebrew names download and carry a Hebrew font", async () => {
+  const ts = new Date().toISOString();
+  await db.prepare("INSERT INTO customers(id,company_name,created_at,updated_at) VALUES('he','חברת הניקיון בע\"מ',?,?)").run(ts, ts);
+  await db.prepare("INSERT INTO employees(id,employee_number,full_name,created_at,updated_at) VALUES('he','HE','דנה כהן',?,?)").run(ts, ts);
+  await db.prepare("INSERT INTO payroll(id,employee_id,month,created_at,updated_at) VALUES('he','he','2026-12',?,?)").run(ts, ts);
+  const inv = (await invoice({ number: "חש-1", customer_id: "he", total: 1 })).body,
+    q = await (await call("accountant", "POST", "/quotes", { number: "הצ-1", title: "ניקיון", customer_id: "he" })).json();
+  await db.prepare("UPDATE customers SET portal_token='portal-he' WHERE id='he'").run();
+  for (const [role, url] of [
+    ["accountant", `/invoices/${inv.id}/pdf`],
+    ["accountant", `/quotes/${q.id}/pdf`],
+    ["hr", "/payroll/he/pdf"],
+    ["hr", "/payroll/batch/2026-12/pdf"],
+    ["hr", `/public/portal/portal-he/invoices/${inv.id}/pdf`],
+  ]) {
+    const r = await call(role, "GET", url),
+      body = Buffer.from(await r.arrayBuffer()).toString("latin1");
+    assert.equal(r.status, 200, url);
+    assert.match(body, /^%PDF/, url);
+    assert.match(body, /Heebo/, url);
+  }
+  const name = (await call("hr", "GET", "/payroll/he/pdf")).headers.get("content-disposition");
+  assert.equal(decodeURIComponent(name), "inline; filename*=UTF-8''payslip-2026-12-דנה-כהן.pdf");
+});

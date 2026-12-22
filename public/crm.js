@@ -12,6 +12,48 @@ let token = localStorage.accessToken || "",
   notificationController = null,
   businessSettingsCache = {},
   lang = localStorage.lang || "en";
+// The permission group each screen needs, as the server checks it. A screen that is not listed is open to everyone.
+const PERMISSION = {
+  dashboard: "dashboard",
+  analytics: "dashboard",
+  customers: "crm",
+  leads: "crm",
+  deals: "crm",
+  communications: "crm",
+  activities: "crm",
+  service_requests: "crm",
+  assets: "crm",
+  documents: "crm",
+  tasks: "tasks",
+  calendar_events: "tasks",
+  projects: "projects",
+  work_orders: "projects",
+  employees: "employees",
+  attendance: "hr",
+  leave_requests: "hr",
+  time_entries: "hr",
+  job_listings: "hr",
+  job_applications: "hr",
+  payroll: "payroll",
+  transactions: "finance",
+  bank_accounts: "finance",
+  invoices: "invoices",
+  quotes: "invoices",
+  automation_rules: "settings",
+  approval_requests: "settings",
+  integrations: "settings",
+  monitoring: "settings",
+  backups: "settings",
+  settings: "settings",
+  audit_logs: "settings",
+  users: "settings",
+};
+const can = (permission) =>
+  (user?.permissions || []).some(
+    (p) => p === "*" || p === permission || (p.endsWith(".*") && permission.startsWith(p.slice(0, -1))),
+  );
+const may = (action, module = current) =>
+  module === "reports" ? can("reports.finance") : !PERMISSION[module] || can(`${PERMISSION[module]}.${action}`);
 const modules = {
   dashboard: { label: "Dashboard", icon: "⌂", group: "Overview" },
   customers: {
@@ -408,6 +450,16 @@ const modules = {
   },
 };
 const WORD_HE = {
+  action: "פעולה",
+  now: "עכשיו",
+  accepted: "אושרה",
+  maintenance: "אחזקה",
+  "company number": "ח.פ.",
+  company_number: "ח.פ.",
+  hours: "שעות פעילות",
+  invoice_prefix: "קידומת לחשבוניות",
+  lead_sla_hours: "שעות עד מענה לליד",
+  privacy_email: "אימייל לענייני פרטיות",
   dashboard: "לוח בקרה",
   overview: "סקירה כללית",
   customers: "לקוחות",
@@ -669,6 +721,28 @@ const PHRASE_HE = {
   "Welcome back": "ברוכים השבים",
   "Sign in to Greece Business Platform": "התחברו לפלטפורמה העסקית של Greece",
   Email: "אימייל",
+  "Request failed": "הבקשה נכשלה",
+  Chart: "תרשים",
+  "No employee profile linked to this account": "אין כרטיס עובד שמקושר לחשבון הזה",
+  "No results": "אין תוצאות",
+  "Unknown access role": "הרשאת גישה לא מוכרת",
+  "VAT must be a number between 0 and 100": "המע\"מ צריך להיות מספר בין 0 ל-100",
+  "A signed quote can no longer be changed. Create a new quote instead.": "אי אפשר לשנות הצעת מחיר חתומה. צריך ליצור הצעה חדשה.",
+  "Download failed": "ההורדה נכשלה",
+  "Export failed": "הייצוא נכשל",
+  "Your session has ended. Sign in again.": "החיבור הסתיים. צריך להיכנס שוב.",
+  "The user was added, but the invitation email was not sent": "המשתמש נוסף, אבל הודעת ההזמנה לא נשלחה",
+  "Invalid email or password": "האימייל או הסיסמה שגויים",
+  "Invalid two-factor code": "קוד האימות שגוי",
+  "Account temporarily locked": "החשבון נעול זמנית",
+  "Account locked for 15 minutes": "החשבון ננעל ל-15 דקות",
+  "Invalid or expired token": "הקישור לא תקף או שפג תוקפו",
+  "Insufficient permission": "אין הרשאה לפעולה הזו",
+  "This number or value is already in use": "המספר או הערך הזה כבר קיים במערכת",
+  "A required field is missing": "חסר שדה חובה",
+  "A field holds a value that does not fit": "באחד השדות יש ערך לא מתאים",
+  "Other records use this one, so it cannot be deleted": "רשומות אחרות משתמשות ברשומה הזו, ולכן אי אפשר למחוק אותה",
+  "A linked record was not found": "רשומה מקושרת לא נמצאה",
   Password: "סיסמה",
   "Remember this device": "זכור מכשיר זה",
   "Sign in securely": "התחברות מאובטחת",
@@ -700,9 +774,11 @@ const PHRASE_HE = {
   "Enable 2FA now": "הפעל אימות דו-שלבי כעת",
   Revenue: "הכנסות",
   Expenses: "הוצאות",
-  "Current period": "התקופה הנוכחית",
+  "Everything recorded so far": "כל מה שנרשם עד היום",
+  "Unpaid invoices": "חשבוניות שלא שולמו",
+  "This site does not make its own backups. Check in Supabase that automatic backups are included in the plan.":
+    "האתר הזה לא יוצר גיבויים בעצמו. צריך לבדוק בסופבייס שהתוכנית כוללת גיבויים אוטומטיים.",
   "Net profit": "רווח נקי",
-  "Healthy margin": "מרווח בריא",
   Outstanding: "יתרת חוב",
   "Invoices due": "חשבוניות לתשלום",
   "Active customers": "לקוחות פעילים",
@@ -1030,52 +1106,71 @@ const money = (v) =>
   new Intl.NumberFormat(lang === "he" ? "he-IL" : "en-US", {
     style: "currency",
     currency: "ILS",
-    maximumFractionDigits: 0,
+    minimumFractionDigits: Number(v || 0) % 1 ? 2 : 0,
+    maximumFractionDigits: 2,
   }).format(Number(v || 0));
-const date = (v) => (v ? new Date(v).toLocaleDateString() : "");
-const getCsrfToken = () =>
-  document.cookie.match(/(?:^|; )csrf_token=([^;]*)/)?.[1] || "";
-async function api(url, opt = {}) {
-  let r = await fetch(API + url, {
-    ...opt,
-    credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: "Bearer " + token } : {}),
-      ...(opt.headers || {}),
-    },
-  });
-  if (r.status === 401 && url != "/auth/refresh" && localStorage.accessToken) {
-    const rr = await fetch(API + "/auth/refresh", {
-      method: "POST",
+const date = (v) => (v ? new Date(v).toLocaleDateString(lang === "he" ? "he-IL" : "en-GB") : "");
+// Every signed-in call goes through here: a sign-in lasts 15 minutes and is renewed on the first call after that.
+async function authFetch(url, opt = {}) {
+  const send = () =>
+    fetch(API + url, {
+      ...opt,
       credentials: "include",
-      headers: { "X-CSRF-Token": getCsrfToken() },
+      headers: { ...(token ? { Authorization: "Bearer " + token } : {}), ...(opt.headers || {}) },
     });
-    if (rr.ok) {
-      const x = await rr.json();
-      token = x.token;
-      localStorage.accessToken = token;
-      r = await fetch(API + url, {
-        ...opt,
-        credentials: "include",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: "Bearer " + token,
-          ...(opt.headers || {}),
-        },
-      });
-    }
+  const r = await send();
+  if (r.status !== 401 || !token) return r;
+  // Only an expired sign-in is renewed. A wrong password or code is also a 401 and must not be sent twice.
+  if ((await r.clone().json().catch(() => ({}))).error?.code !== "AUTH_REQUIRED") return r;
+  const renewed = await fetch(API + "/auth/refresh", {
+    method: "POST",
+    credentials: "include",
+    headers: { "X-CSRF-Token": localStorage.csrfToken || "" },
+  });
+  if (renewed.ok) {
+    token = (await renewed.json()).token;
+    localStorage.accessToken = token;
+    return send();
   }
+  if (renewed.status !== 401 && renewed.status !== 403) return r;
+  // With a form open, stay on it so what was typed can still be copied.
+  if ($("#app .app") && !$(".modal-backdrop")) {
+    endSession();
+    loginView();
+  }
+  throw new Error(tr("Your session has ended. Sign in again."));
+}
+function startSession(x) {
+  token = x.token;
+  localStorage.accessToken = token;
+  localStorage.csrfToken = x.csrfToken;
+  user = x.user;
+  if (!modules[current]) current = "dashboard";
+  appView();
+}
+function endSession() {
+  notificationController?.abort();
+  localStorage.removeItem("accessToken");
+  localStorage.removeItem("csrfToken");
+  token = "";
+  user = null;
+}
+async function api(url, opt = {}) {
+  const r = await authFetch(url, {
+    ...opt,
+    headers: { "Content-Type": "application/json", ...(opt.headers || {}) },
+  });
   if (!r.ok) {
     const x = await r.json().catch(() => ({}));
-    throw new Error(x.error?.message || "Request failed");
+    throw new Error(tr(x.error?.message || "Request failed") + (x.error?.field ? `: ${title(x.error.field)}` : ""));
   }
   return r.status === 204 ? null : r.json();
 }
 function loginView() {
   document.body.className = lang === "he" ? "rtl" : "";
   $("#app").innerHTML =
-    `<div class="login"><div class="login-art"><div class="brand"><span class="brand-mark">G</span> Greece</div><h1>${tr("One platform.")}<br><span style="color:var(--primary2)">${tr("Total business clarity.")}</span></h1><p style="color:#98a4b8;max-width:560px;font-size:17px;line-height:1.7">${tr("Customers, sales, finance, people and projects—securely connected in one operating system.")}</p></div><div class="login-panel"><form class="login-box" id="loginForm"><div style="display:flex;justify-content:space-between;align-items:center"><span class="eyebrow">${tr("Secure workspace")}</span><button type="button" class="icon-btn lang-btn" title="${tr("Switch language")}" aria-label="${tr("Switch language")}" onclick="toggleLanguage()">${langLabel()}</button></div><h1 style="font-size:34px;margin:12px 0 8px">${tr("Welcome back")}</h1><p class="muted">${tr("Sign in to Greece Business Platform")}</p><div class="field"><label>${tr("Email")}</label><input name="email" type="email" autocomplete="username" required></div><div class="field"><label>${tr("Password")}</label><input name="password" type="password" autocomplete="current-password" required></div><label style="display:flex;gap:8px;align-items:center;margin:15px 0"><input name="rememberMe" type="checkbox" checked> ${tr("Remember this device")}</label><button type="submit" class="btn" style="width:100%;padding:13px">${tr("Sign in securely")}</button><button type="button" class="btn secondary" style="width:100%;margin-top:9px" onclick="passkeyLogin()">${tr("Sign in with a passkey")}</button><button type="button" class="btn secondary" style="width:100%;margin-top:9px" onclick="forgotPassword()">${tr("Forgot password")}</button></form></div></div>`;
+    `<div class="login"><div class="login-art"><div class="brand"><span class="brand-mark">G</span> Greece</div><h1>${tr("One platform.")}<br><span style="color:var(--primary2)">${tr("Total business clarity.")}</span></h1><p style="color:#98a4b8;max-width:560px;font-size:17px;line-height:1.7">${tr("Customers, sales, finance, people and projects—securely connected in one operating system.")}</p></div><div class="login-panel"><form class="login-box" id="loginForm"><div style="display:flex;justify-content:space-between;align-items:center"><span class="eyebrow">${tr("Secure workspace")}</span><button type="button" class="icon-btn lang-btn" title="${tr("Switch language")}" aria-label="${langLabel()} – ${tr("Switch language")}" onclick="toggleLanguage()">${langLabel()}</button></div><h1 style="font-size:34px;margin:12px 0 8px">${tr("Welcome back")}</h1><p class="muted">${tr("Sign in to Greece Business Platform")}</p><div class="field"><label>${tr("Email")}</label><input name="email" type="email" autocomplete="username" required></div><div class="field"><label>${tr("Password")}</label><input name="password" type="password" autocomplete="current-password" required></div><label style="display:flex;gap:8px;align-items:center;margin:15px 0"><input name="rememberMe" type="checkbox" checked> ${tr("Remember this device")}</label><button type="submit" class="btn" style="width:100%;padding:13px">${tr("Sign in securely")}</button><button type="button" class="btn secondary" style="width:100%;margin-top:9px" onclick="passkeyLogin()">${tr("Sign in with a passkey")}</button><button type="button" class="btn secondary" style="width:100%;margin-top:9px" onclick="forgotPassword()">${tr("Forgot password")}</button></form></div></div>`;
+  describeFields($("#loginForm"));
   $("#loginForm").onsubmit = login;
   handlePasswordResetLink();
   handleInviteLink();
@@ -1085,15 +1180,19 @@ async function login(e) {
   const b = Object.fromEntries(new FormData(e.target));
   b.rememberMe = !!e.target.rememberMe.checked;
   try {
-    const x = await api("/auth/login", {
-      method: "POST",
-      body: JSON.stringify(b),
-    });
-    if (x.twoFactorRequired) return toast(tr("Enter your two-factor code"));
-    token = x.token;
-    localStorage.accessToken = token;
-    user = x.user;
-    appView();
+    const signIn = () => api("/auth/login", { method: "POST", body: JSON.stringify(b) });
+    let x = await signIn();
+    if (x.twoFactorRequired) {
+      const data = await promptForm(
+        tr("Enter your two-factor code"),
+        [{ name: "code", label: tr("6-digit code"), required: true, autocomplete: "one-time-code" }],
+        tr("Continue"),
+      );
+      if (!data) return;
+      b.twoFactorCode = data.code;
+      x = await signIn();
+    }
+    startSession(x);
   } catch (e) {
     toast(e.message);
   }
@@ -1103,15 +1202,19 @@ async function forgotPassword() {
     { name: "email", label: tr("Account email"), type: "email", required: true },
   ]);
   if (!data) return;
-  const x = await api("/auth/password/forgot", {
-    method: "POST",
-    body: JSON.stringify({ email: data.email }),
-  });
-  toast(
-    x.developmentToken
-      ? tr("Development reset token created")
-      : tr("If the account exists, reset instructions were sent"),
-  );
+  try {
+    const x = await api("/auth/password/forgot", {
+      method: "POST",
+      body: JSON.stringify({ email: data.email }),
+    });
+    toast(
+      x.developmentToken
+        ? tr("Development reset token created")
+        : tr("If the account exists, reset instructions were sent"),
+    );
+  } catch (e) {
+    toast(e.message);
+  }
 }
 async function handlePasswordResetLink() {
   const resetToken = new URLSearchParams(location.hash.slice(1)).get("reset");
@@ -1174,8 +1277,7 @@ const themeIcon = () =>
 const langLabel = () => (lang === "he" ? "EN" : "HE");
 function sidebar() {
   const groups = {};
-  for (const [k, m] of Object.entries(modules))
-    (groups[m.group] ??= []).push([k, m]);
+  for (const [k, m] of Object.entries(modules)) if (may("read", k)) (groups[m.group] ??= []).push([k, m]);
   return `<aside class="sidebar"><a class="brand" href="/"><span class="brand-mark">G</span><span class="brand-text">GREECE <small style="display:block;font-size:9px;color:#748096">BUSINESS OS</small></span></a>${Object.entries(
     groups,
   )
@@ -1188,7 +1290,7 @@ function sidebar() {
 function appView() {
   document.body.className = document.documentElement.dir === "rtl" ? "rtl" : "";
   $("#app").innerHTML =
-    `<div class="app">${sidebar()}<div class="workspace"><header class="topbar"><button class="icon-btn mobile-menu" aria-label="${tr("Open menu")}" onclick="$('.sidebar').classList.toggle('open')">☰</button><div class="global-search"><label class="sr-only" for="globalSearch">${tr("Search business records")}</label><input class="input" id="globalSearch" placeholder="${tr("Search customers, people, projects, invoices… (Ctrl/Cmd+K)")}"><div class="search-results" id="searchResults"></div></div><div class="top-actions"><a class="icon-btn" title="${tr("Back to website")}" aria-label="${tr("Back to website")}" href="/">${iconExternal()}</a><button class="icon-btn" id="themeToggle" title="${tr("Switch color theme")}" aria-label="${tr("Switch color theme")}" onclick="toggleTheme()">${themeIcon()}</button><button class="icon-btn lang-btn" id="langToggle" title="${tr("Switch language")}" aria-label="${tr("Switch language")}" onclick="toggleLanguage()">${langLabel()}</button><button class="icon-btn notification-button" title="${tr("Notifications")}" aria-label="${tr("Open notifications")}" onclick="openModule('notifications')">${iconBell()}<span id="notificationCount" hidden></span></button><div class="avatar">${(user?.name || "A").slice(0, 1)}</div><span class="user-name"><b>${escapeHtml(user?.name || "")}</b><small class="muted" style="display:block">${title(user?.role || "")}</small></span><button class="icon-btn" title="${tr("Logout")}" aria-label="${tr("Log out")}" onclick="logout()">${iconLogout()}</button></div></header><main class="content" id="content" tabindex="-1"></main></div></div>`;
+    `<div class="app">${sidebar()}<div class="workspace"><header class="topbar"><button class="icon-btn mobile-menu" aria-label="${tr("Open menu")}" onclick="$('.sidebar').classList.toggle('open')">☰</button><div class="global-search"><label class="sr-only" for="globalSearch">${tr("Search business records")}</label><input class="input" id="globalSearch" placeholder="${tr("Search customers, people, projects, invoices… (Ctrl/Cmd+K)")}"><div class="search-results" id="searchResults"></div></div><div class="top-actions"><a class="icon-btn" title="${tr("Back to website")}" aria-label="${tr("Back to website")}" href="/">${iconExternal()}</a><button class="icon-btn" id="themeToggle" title="${tr("Switch color theme")}" aria-label="${tr("Switch color theme")}" onclick="toggleTheme()">${themeIcon()}</button><button class="icon-btn lang-btn" id="langToggle" title="${tr("Switch language")}" aria-label="${langLabel()} – ${tr("Switch language")}" onclick="toggleLanguage()">${langLabel()}</button><button class="icon-btn notification-button" title="${tr("Notifications")}" aria-label="${tr("Open notifications")}" onclick="openModule('notifications')">${iconBell()}<span id="notificationCount" hidden></span></button><div class="avatar">${(user?.name || "A").slice(0, 1)}</div><span class="user-name"><b>${escapeHtml(user?.name || "")}</b><small class="muted" style="display:block">${title(user?.role || "")}</small></span><button class="icon-btn" title="${tr("Logout")}" aria-label="${tr("Log out")}" onclick="logout()">${iconLogout()}</button></div></header><main class="content" id="content" tabindex="-1"></main></div></div>`;
   $$("[data-module]").forEach(
     (b) => (b.onclick = () => openModule(b.dataset.module)),
   );
@@ -1214,20 +1316,26 @@ async function dashboard() {
     const [x, emailStatus] = await Promise.all([
         api("/dashboard"),
         // Only settings managers may read the mail status; for everyone else the screen still loads.
-        user.permissions.some((p) => ["*", "settings.*"].includes(p)) ? api("/system/email-status") : { connected: true },
+        can("settings.read") ? api("/system/email-status") : { connected: true },
       ]),
       k = x.kpis,
+      seesMoney = k.revenue !== undefined,
       isMorning = new Date().getHours() < 12,
       firstName = (user.name || "").split(" ")[0],
       greeting =
         lang === "he"
           ? `${isMorning ? "בוקר טוב" : "צהריים טובים"}, ${escapeHtml(firstName)}`
           : `Good ${isMorning ? "morning" : "afternoon"}, ${escapeHtml(firstName)}`;
-    el.innerHTML = `<div class="page-head"><div><span class="eyebrow">${tr("Executive overview")}</span><h1>${greeting}</h1><p class="muted">${tr("Here is what is happening across your business today.")}</p></div><button class="btn" onclick="openModule('tasks');setTimeout(openCreate,20)">＋ ${tr("New task")}</button></div>${emailStatus.connected ? "" : `<div class="card" style="border-color:var(--yellow);margin-bottom:16px"><b>⚠ ${tr("Email delivery requires configuration")}</b><p class="muted" style="margin:7px 0 0">${tr("Contact forms are saved in CRM, but SMTP must be connected before messages can reach")} ${escapeHtml(emailStatus.recipient)}.</p></div>`}${!user.twoFactorEnabled && ["administrator", "super_admin"].includes(user.role) ? `<div class="card" style="border-color:var(--yellow);margin-bottom:16px"><b>⚠ ${tr("Two-factor authentication is not enabled")}</b><p class="muted" style="margin:7px 0 0">${tr("Your account has administrator access.")} <button class="btn secondary" style="padding:4px 12px;margin-inline-start:6px" onclick="openModule('security');setTimeout(setup2FA,20)">${tr("Enable 2FA now")}</button></p></div>` : ""}<div class="kpis">${[
-      [tr("Revenue"), money(k.revenue), "↗ 12.4%"],
-      [tr("Expenses"), money(k.expenses), tr("Current period")],
-      [tr("Net profit"), money(k.profit), tr("Healthy margin")],
-      [tr("Outstanding"), money(k.outstanding), tr("Invoices due")],
+    el.innerHTML = `<div class="page-head"><div><span class="eyebrow">${tr("Executive overview")}</span><h1>${greeting}</h1><p class="muted">${tr("Here is what is happening across your business today.")}</p></div>${may("create", "tasks") ? `<button class="btn" onclick="openModule('tasks');setTimeout(openCreate,20)">＋ ${tr("New task")}</button>` : ""}</div>${emailStatus.connected ? "" : `<div class="card" style="border-color:var(--yellow);margin-bottom:16px"><b>⚠ ${tr("Email delivery requires configuration")}</b><p class="muted" style="margin:7px 0 0">${tr("Contact forms are saved in CRM, but SMTP must be connected before messages can reach")} ${escapeHtml(emailStatus.recipient)}.</p></div>`}${!user.twoFactorEnabled && ["administrator", "super_admin"].includes(user.role) ? `<div class="card" style="border-color:var(--yellow);margin-bottom:16px"><b>⚠ ${tr("Two-factor authentication is not enabled")}</b><p class="muted" style="margin:7px 0 0">${tr("Your account has administrator access.")} <button class="btn secondary" style="padding:4px 12px;margin-inline-start:6px" onclick="openModule('security');setTimeout(setup2FA,20)">${tr("Enable 2FA now")}</button></p></div>` : ""}<div class="kpis">${[
+      // The server leaves company money out for roles that do not work with it.
+      ...(seesMoney
+        ? [
+            [tr("Revenue"), money(k.revenue), tr("Everything recorded so far")],
+            [tr("Expenses"), money(k.expenses), tr("Everything recorded so far")],
+            [tr("Net profit"), money(k.profit), tr("Everything recorded so far")],
+            [tr("Outstanding"), money(k.outstanding), tr("Unpaid invoices")],
+          ]
+        : []),
       [tr("Active customers"), k.customers, tr("Customer base")],
       [tr("Active projects"), k.projects, tr("In delivery")],
       [tr("Employees"), k.employees, tr("Active team")],
@@ -1239,9 +1347,9 @@ async function dashboard() {
       )
       .join(
         "",
-      )}</div><div class="dashboard-grid"><section class="card"><div class="card-head"><div><h3>${tr("Cash flow")}</h3><span class="muted">${tr("Income vs expenses")}</span></div><span class="badge">${tr("Last 12 months")}</span></div>${cashChart(x.cashflow)}</section><section class="card"><div class="card-head"><h3>${tr("Priority tasks")}</h3><button class="btn secondary" onclick="openModule('tasks')">${tr("View all")}</button></div>${x.tasks.length ? x.tasks.map((tk) => `<div class="task-row"><i class="priority ${escapeHtml(tk.priority)}"></i><div style="flex:1"><b>${escapeHtml(tk.title)}</b><small class="muted" style="display:block">${tr("Due")} ${date(tk.due_date)}</small></div><span class="badge ${escapeHtml(tk.status)}">${title(tk.status)}</span></div>`).join("") : `<div class="empty">${tr("No open tasks")}</div>`}</section></div><div class="dashboard-grid"><section class="card"><div class="card-head"><h3>${tr("Sales pipeline")}</h3><button class="btn secondary" onclick="openModule('deals')">${tr("Open pipeline")}</button></div>${x.pipeline.map((p) => `<div class="activity-row"><div style="flex:1"><b>${title(p.stage)}</b><div class="progress"><i style="width:${Math.min(100, p.count * 20)}%"></i></div></div><span>${p.count} · ${money(p.value)}</span></div>`).join("")}</section><section class="card"><div class="card-head"><h3>${tr("Notification center")}</h3><button class="btn secondary" onclick="openModule('notifications')">${tr("View all")}</button></div>${x.notifications.length ? x.notifications.map((n) => `<div class="activity-row"><span>◦</span><div><b>${escapeHtml(n.title)}</b><small class="muted" style="display:block">${escapeHtml(n.message || "")}</small></div></div>`).join("") : `<div class="empty">${tr("You are all caught up")}</div>`}</section></div>`;
+      )}</div><div class="dashboard-grid">${seesMoney ? `<section class="card"><div class="card-head"><div><h3>${tr("Cash flow")}</h3><span class="muted">${tr("Income vs expenses")}</span></div><span class="badge">${tr("Last 12 months")}</span></div>${cashChart(x.cashflow)}</section>` : ""}<section class="card"><div class="card-head"><h3>${tr("Priority tasks")}</h3>${may("read", "tasks") ? `<button class="btn secondary" onclick="openModule('tasks')">${tr("View all")}</button>` : ""}</div>${x.tasks.length ? x.tasks.map((tk) => `<div class="task-row"><i class="priority ${escapeHtml(tk.priority)}"></i><div style="flex:1"><b>${escapeHtml(tk.title)}</b><small class="muted" style="display:block">${tr("Due")} ${date(tk.due_date)}</small></div><span class="badge ${escapeHtml(tk.status)}">${title(tk.status)}</span></div>`).join("") : `<div class="empty">${tr("No open tasks")}</div>`}</section>${seesMoney ? `</div><div class="dashboard-grid"><section class="card"><div class="card-head"><h3>${tr("Sales pipeline")}</h3>${may("read", "deals") ? `<button class="btn secondary" onclick="openModule('deals')">${tr("Open pipeline")}</button>` : ""}</div>${x.pipeline.map((p) => `<div class="activity-row"><div style="flex:1"><b>${title(p.stage)}</b><div class="progress"><i style="width:${Math.min(100, p.count * 20)}%"></i></div></div><span>${p.count} · ${money(p.value)}</span></div>`).join("")}</section>` : ""}<section class="card"><div class="card-head"><h3>${tr("Notification center")}</h3><button class="btn secondary" onclick="openModule('notifications')">${tr("View all")}</button></div>${x.notifications.length ? x.notifications.map((n) => `<div class="activity-row"><span>◦</span><div><b>${escapeHtml(n.title)}</b><small class="muted" style="display:block">${escapeHtml(n.message || "")}</small></div></div>`).join("") : `<div class="empty">${tr("You are all caught up")}</div>`}</section></div>`;
   } catch (e) {
-    el.innerHTML = `<div class="empty">${e.message}</div>`;
+    el.innerHTML = errorView(e);
   }
 }
 async function specialView(kind) {
@@ -1263,9 +1371,9 @@ async function specialView(kind) {
 async function calendarView() {
   const el = $("#content");
   try {
-    const x = await api("/calendar_events?limit=100&sort=start_at&dir=asc");
+    const x = { data: await allRows("/calendar_events?sort=start_at&dir=asc") };
     cache.calendar_events = x.data;
-    el.innerHTML = `${pageHead(tr("Team Calendar"), tr("Meetings, deadlines, reminders and schedules."), `<button class="btn" onclick="openForm(null)">＋ ${tr("New event")}</button>`)}<div class="card"><div class="calendar-list">${x.data.map((e) => `<div class="activity-row"><div class="avatar" style="border-radius:10px">${new Date(e.start_at).getDate()}</div><div style="flex:1"><b>${escapeHtml(e.title)}</b><div class="muted">${new Date(e.start_at).toLocaleString()} · ${escapeHtml(e.location || tr("No location"))}</div></div><span class="badge ${escapeHtml(e.status)}">${title(e.event_type)}</span><button class="btn secondary" onclick="openEdit('${e.id}')">${tr("Edit")}</div>`).join("") || `<div class="empty">${tr("No events scheduled")}</div>`}</div></div>`;
+    el.innerHTML = `${pageHead(tr("Team Calendar"), tr("Meetings, deadlines, reminders and schedules."), may("create") ? `<button class="btn" onclick="openForm(null)">＋ ${tr("New event")}</button>` : "")}<div class="card"><div class="calendar-list">${x.data.map((e) => `<div class="activity-row"><div class="avatar" style="border-radius:10px">${new Date(e.start_at).getDate()}</div><div style="flex:1"><b>${escapeHtml(e.title)}</b><div class="muted">${new Date(e.start_at).toLocaleString(lang === "he" ? "he-IL" : "en-GB")} · ${escapeHtml(e.location || tr("No location"))}</div></div><span class="badge ${escapeHtml(e.status)}">${title(e.event_type)}</span>${may("update") ? `<button class="btn secondary" onclick="openEdit('${e.id}')">${tr("Edit")}</button>` : ""}</div>`).join("") || `<div class="empty">${tr("No events scheduled")}</div>`}</div></div>`;
   } catch (e) {
     el.innerHTML = errorView(e);
   }
@@ -1429,17 +1537,21 @@ async function securityView() {
   const el = $("#content");
   try {
     const [x, passkeys, sessions, pushEnabled] = await Promise.all([
-      api("/security/overview"),
+      // The numbers of the whole company are for settings managers; the own devices, code and passkeys are for everyone.
+      can("settings.read") ? api("/security/overview") : null,
       api("/auth/passkeys"),
       api("/auth/sessions"),
       isPushSubscribed(),
     ]);
-    el.innerHTML = `${pageHead(title("Security Center"), tr("Authentication, sessions, passkeys and sensitive activity."), `<button class="btn secondary" onclick="${user.twoFactorEnabled ? "disable2FA()" : "setup2FA()"}">${user.twoFactorEnabled ? tr("Disable") : tr("Enable")} ${tr("2FA")}</button><button class="btn secondary" onclick="togglePushNotifications()">${pushEnabled ? tr("Disable") : tr("Enable")} ${tr("push notifications")}</button><button class="btn" onclick="registerPasskey()">＋ ${tr("Register passkey")}</button>`)}<div class="kpis">${[
-      [tr("Failed logins (24h)"), x.failedLogins24h],
-      [tr("Active sessions"), x.activeSessions],
-      [tr("Locked accounts"), x.lockedAccounts],
-      [tr("Registered passkeys"), x.passkeys],
-    ]
+    el.innerHTML = `${pageHead(title("Security Center"), tr("Authentication, sessions, passkeys and sensitive activity."), `<button class="btn secondary" onclick="${user.twoFactorEnabled ? "disable2FA()" : "setup2FA()"}">${user.twoFactorEnabled ? tr("Disable") : tr("Enable")} ${tr("2FA")}</button><button class="btn secondary" onclick="togglePushNotifications()">${pushEnabled ? tr("Disable") : tr("Enable")} ${tr("push notifications")}</button><button class="btn" onclick="registerPasskey()">＋ ${tr("Register passkey")}</button>`)}<div class="kpis">${(x
+      ? [
+          [tr("Failed logins (24h)"), x.failedLogins24h],
+          [tr("Active sessions"), x.activeSessions],
+          [tr("Locked accounts"), x.lockedAccounts],
+          [tr("Registered passkeys"), x.passkeys],
+        ]
+      : []
+    )
       .map(
         (v) =>
           `<div class="card kpi"><span class="kpi-label">${v[0]}</span><div class="kpi-value">${v[1]}</div></div>`,
@@ -1513,7 +1625,7 @@ async function analyticsView() {
       return d.toISOString().slice(0, 10);
     });
     const max = Math.max(...days.map((d) => byDay[d] || 0), 1);
-    const chart = `<div class="chart">${days
+    const chart = `<div class="chart" tabindex="0" role="group" aria-label="${tr("Chart")}">${days
       .map(
         (d) =>
           `<div class="bar-group"><i class="bar" style="height:${((byDay[d] || 0) / max) * 100}%" title="${d}: ${byDay[d] || 0}"></i><span class="bar-label">${d.slice(5)}</span></div>`,
@@ -1570,7 +1682,7 @@ async function backupsView() {
   const el = $("#content");
   try {
     const rows = await api("/backups");
-    el.innerHTML = `${pageHead(title("Backups"), tr("Runs automatically once every 24 hours; the last 30 are kept. Create one on demand or retrieve a checksum-verified point-in-time copy below."), `<button class="btn" onclick="createBackup()">＋ ${tr("New backup")}</button>`)}<div class="card">${rows.map((b) => `<div class="activity-row"><div style="flex:1"><b>${escapeHtml(b.filename)}</b><small class="muted" style="display:block">${date(b.created_at)} · ${Math.round((b.size || 0) / 1024)} KB · ${escapeHtml((b.checksum || "").slice(0, 12))}</small></div><span class="badge ${escapeHtml(b.status)}">${title(b.status)}</span>${b.status === "completed" && user.permissions.includes("*") ? `<button class="btn secondary" onclick="downloadProtected('/backups/${b.id}/download','${escapeJs(b.filename)}')">${tr("Download")}</button>` : ""}</div>`).join("") || `<div class="empty">${tr("No backups yet")}</div>`}</div>`;
+    el.innerHTML = `${pageHead(title("Backups"), tr(rows[0]?.status === "skipped" ? rows[0].error : "Runs automatically once every 24 hours; the last 30 are kept. Create one on demand or retrieve a checksum-verified point-in-time copy below."), `<button class="btn" onclick="createBackup()">＋ ${tr("New backup")}</button>`)}<div class="card">${rows.map((b) => `<div class="activity-row"><div style="flex:1"><b>${escapeHtml(b.filename)}</b><small class="muted" style="display:block">${date(b.created_at)} · ${Math.round((b.size || 0) / 1024)} KB · ${escapeHtml((b.checksum || "").slice(0, 12))}</small></div><span class="badge ${escapeHtml(b.status)}">${title(b.status)}</span>${b.status === "completed" && user.permissions.includes("*") ? `<button class="btn secondary" onclick="downloadProtected('/backups/${b.id}/download','${escapeJs(b.filename)}')">${tr("Download")}</button>` : ""}</div>`).join("") || `<div class="empty">${tr("No backups yet")}</div>`}</div>`;
   } catch (e) {
     el.innerHTML = errorView(e);
   }
@@ -1578,8 +1690,8 @@ async function backupsView() {
 async function createBackup() {
   try {
     toast(tr("Creating backup…"));
-    await api("/backups", { method: "POST", body: "{}" });
-    toast(tr("Backup completed"));
+    const x = await api("/backups", { method: "POST", body: "{}" });
+    toast(tr(x.status === "skipped" ? x.error : "Backup completed"));
     render();
   } catch (e) {
     toast(e.message);
@@ -1595,7 +1707,7 @@ async function settingsView() {
     )
       .map(
         ([k, v]) =>
-          `<div class="card"><span class="kpi-label">${title(k)}</span><p style="font-size:16px;margin:10px 0;min-height:42px">${escapeHtml(v)}</p><button class="btn secondary" onclick="editSetting('${k}')">${tr("Edit")}</button></div>`,
+          `<div class="card"><span class="kpi-label">${title(k)}</span><p style="font-size:16px;margin:10px 0;min-height:42px;overflow-wrap:anywhere">${escapeHtml(v)}</p><button class="btn secondary" onclick="editSetting('${k}')">${tr("Edit")}</button></div>`,
       )
       .join("")}</div>`;
   } catch (e) {
@@ -1814,13 +1926,10 @@ function fileToDataUrl(file) {
 }
 async function downloadProtected(url, filename) {
   try {
-    const r = await fetch(API + url, {
-      credentials: "include",
-      headers: { Authorization: "Bearer " + token },
-    });
+    const r = await authFetch(url);
     if (!r.ok)
       throw new Error(
-        (await r.json().catch(() => ({}))).error?.message || "Download failed",
+        tr((await r.json().catch(() => ({}))).error?.message || "Download failed"),
       );
     const blob = await r.blob(),
       href = URL.createObjectURL(blob),
@@ -2019,6 +2128,7 @@ function updateNotificationBadge(rows) {
   if (!b) return;
   b.textContent = count > 99 ? "99+" : count;
   b.hidden = !count;
+  b.parentElement.setAttribute("aria-label", `${count ? b.textContent + " – " : ""}${tr("Open notifications")}`);
 }
 async function startNotificationStream() {
   notificationController?.abort();
@@ -2027,10 +2137,7 @@ async function startNotificationStream() {
   try {
     const initial = await api("/notifications?limit=100");
     updateNotificationBadge(initial.data);
-    const response = await fetch(API + "/notifications/stream", {
-      headers: { Authorization: "Bearer " + token },
-      signal: controller.signal,
-    });
+    const response = await authFetch("/notifications/stream", { signal: controller.signal });
     if (!response.ok || !response.body) throw new Error("Stream unavailable");
     const reader = response.body.getReader(),
       decoder = new TextDecoder();
@@ -2049,12 +2156,12 @@ async function startNotificationStream() {
         if (data) updateNotificationBadge(JSON.parse(data));
       }
     }
-  } catch (e) {
-    if (!controller.signal.aborted)
-      setTimeout(() => {
-        if (notificationController === controller) startNotificationStream();
-      }, 5000);
-  }
+  } catch {}
+  // A restart of the server also ends the stream, without an error.
+  if (!controller.signal.aborted)
+    setTimeout(() => {
+      if (notificationController === controller) startNotificationStream();
+    }, 5000);
 }
 const b64urlToBytes = (value) =>
   Uint8Array.from(
@@ -2231,10 +2338,7 @@ async function passkeyLogin() {
         method: "POST",
         body: JSON.stringify({ response: serializeCredential(credential) }),
       });
-    token = x.token;
-    localStorage.accessToken = token;
-    user = x.user;
-    appView();
+    startSession(x);
   } catch (e) {
     toast(
       e.name === "NotAllowedError"
@@ -2273,9 +2377,9 @@ function skeletonPipeline() {
   return `${skeletonPageHead(180, 300)}<div class="pipeline">${Array(5).fill('<div class="skeleton skeleton-card" style="min-height:420px"></div>').join("")}</div>`;
 }
 function cashChart(rows) {
-  if (!rows.length) rows = [{ month: "Now", income: 1, expenses: 0 }];
+  if (!rows.length) return `<div class="empty">${tr("No records yet.")}</div>`;
   const max = Math.max(...rows.flatMap((x) => [x.income, x.expenses]), 1);
-  return `<div class="chart">${rows.map((r) => `<div class="bar-group"><i class="bar" style="height:${(r.income / max) * 100}%" title="${title("income")} ${money(r.income)}"></i><i class="bar expense" style="height:${(r.expenses / max) * 100}%" title="${title("expense")} ${money(r.expenses)}"></i><span class="bar-label">${r.month}</span></div>`).join("")}</div><div style="display:flex;gap:20px;margin-top:35px"><span>● <small class="muted">${title("income")}</small></span><span style="color:var(--blue)">● <small class="muted">${title("expense")}</small></span></div>`;
+  return `<div class="chart" tabindex="0" role="group" aria-label="${tr("Chart")}">${rows.map((r) => `<div class="bar-group"><i class="bar" style="height:${(r.income / max) * 100}%" title="${title("income")} ${money(r.income)}"></i><i class="bar expense" style="height:${(r.expenses / max) * 100}%" title="${title("expense")} ${money(r.expenses)}"></i><span class="bar-label">${r.month}</span></div>`).join("")}</div><div style="display:flex;gap:20px;margin-top:35px"><span>● <small class="muted">${title("income")}</small></span><span style="color:var(--blue)">● <small class="muted">${title("expense")}</small></span></div>`;
 }
 let selectedIds = new Set();
 async function tableView() {
@@ -2287,22 +2391,38 @@ async function tableView() {
     const x = await api(
       `/${current}?page=${page}&limit=20&search=${encodeURIComponent(search)}`,
     );
+    // The last page is empty after its last record was deleted.
+    if (!x.data.length && page > 1) {
+      page = Math.max(1, x.pagination.pages);
+      return tableView();
+    }
     cache[current] = x.data;
+    const selectable = !m.readOnly && (may("update") || may("delete"));
     const fields = (
       m.fields ||
       Object.keys(x.data[0] || {}).filter(
         (k) => !["id", "before_data", "after_data"].includes(k),
       )
     ).slice(0, 7);
-    const selectCol = m.readOnly
+    // People see the customer's or the employee's name; without permission for the list the id stays.
+    const names = {};
+    await Promise.all(
+      fields.map(async (f) => {
+        const ids = new Set(x.data.map((row) => row[f]).filter(Boolean));
+        if (!PICKER_ENTITY[f] || !ids.size) return;
+        const rows = await api(`/options/${PICKER_ENTITY[f]}`).catch(() => []);
+        names[f] = Object.fromEntries(rows.map((o) => [o.id, f === "role_id" ? title(o.label) : escapeHtml(o.label)]));
+      }),
+    );
+    const selectCol = !selectable
       ? ""
       : `<th><input type="checkbox" aria-label="${tr("Select all")}" onclick="toggleSelectAll(this.checked)"></th>`;
     const moduleLabel = title(m.label),
       moduleLabelLower = moduleLabel.toLowerCase(),
       addLabel = lang === "he" ? moduleLabel : m.label.replace(/s$/, "");
-    el.innerHTML = `<div class="page-head"><div><span class="eyebrow">${title(m.group)}</span><h1>${moduleLabel}</h1><p class="muted">${x.pagination.total} ${tr("records · centrally managed and audited")}</p></div>${current === "users" ? `<button class="btn" onclick="inviteUser()">＋ ${tr("Invite user")}</button>` : m.readOnly ? "" : `<button class="btn" onclick="openCreate()">＋ ${tr("Add")} ${addLabel}</button>`}</div><div class="toolbar"><input class="input" value="${escapeHtml(search)}" placeholder="${tr("Search")} ${moduleLabelLower}…" onkeydown="if(event.key==='Enter'){search=this.value;page=1;render()}"><button class="btn secondary" onclick="search=$('.toolbar .input').value;page=1;render()">${tr("Filter")}</button><button class="btn secondary" onclick="exportCsv()">⇩ ${tr("Export CSV")}</button>${current === "invoices" ? `<button class="btn secondary" onclick="downloadBusinessReport()">${tr("Export Excel")}</button>` : ""}${current === "payroll" ? `<button class="btn secondary" onclick="downloadPayslipBatch()">${tr("Download payslips (PDF)")}</button>` : ""}</div><div id="bulkBar" class="toolbar" style="display:none"></div><section class="card table-card"><div class="table-scroll"><table><thead><tr>${selectCol}${fields.map((f) => `<th>${title(f)}</th>`).join("")}<th>${tr("Actions")}</th></tr></thead><tbody>${x.data.map((r) => `<tr>${m.readOnly ? "" : `<td><input type="checkbox" class="row-select" ${current === "quotes" && r.accepted_at ? "disabled " : ""}aria-label="${tr("Select row")}" data-id="${escapeHtml(r.id)}" onclick="toggleRowSelect('${escapeJs(r.id)}',this.checked)"></td>`}${fields.map((f) => `<td>${cell(f, r[f])}</td>`).join("")}<td>${rowActions(r, m)}</td></tr>`).join("")}</tbody></table></div>${x.data.length ? "" : `<div class="empty">${tr("No")} ${moduleLabelLower} ${tr("found.")}</div>`}<div class="pager"><span class="muted">${tr("Page")} ${x.pagination.page} ${tr("of")} ${Math.max(1, x.pagination.pages)}</span><div class="pager-buttons"><button class="btn secondary" ${page <= 1 ? "disabled" : ""} onclick="page--;render()">${tr("Previous")}</button><button class="btn secondary" ${page >= x.pagination.pages ? "disabled" : ""} onclick="page++;render()">${tr("Next")}</button></div></div></section>`;
+    el.innerHTML = `<div class="page-head"><div><span class="eyebrow">${title(m.group)}</span><h1>${moduleLabel}</h1><p class="muted">${x.pagination.total} ${tr("records · centrally managed and audited")}</p></div>${current === "users" ? (may("write") ? `<button class="btn" onclick="inviteUser()">＋ ${tr("Invite user")}</button>` : "") : m.readOnly || !may("create") ? "" : `<button class="btn" onclick="openCreate()">＋ ${tr("Add")} ${addLabel}</button>`}</div><div class="toolbar"><input class="input" value="${escapeHtml(search)}" placeholder="${tr("Search")} ${moduleLabelLower}…" onkeydown="if(event.key==='Enter'){search=this.value;page=1;render()}"><button class="btn secondary" onclick="search=$('.toolbar .input').value;page=1;render()">${tr("Filter")}</button><button class="btn secondary" onclick="exportCsv()">⇩ ${tr("Export CSV")}</button>${current === "invoices" && may("read", "reports") ? `<button class="btn secondary" onclick="downloadBusinessReport()">${tr("Export Excel")}</button>` : ""}${current === "payroll" ? `<button class="btn secondary" onclick="downloadPayslipBatch()">${tr("Download payslips (PDF)")}</button>` : ""}</div><div id="bulkBar" class="toolbar" style="display:none"></div><section class="card table-card"><div class="table-scroll" tabindex="0" role="region" aria-label="${moduleLabel}"><table><thead><tr>${selectCol}${fields.map((f) => `<th>${title(f)}</th>`).join("")}<th>${tr("Actions")}</th></tr></thead><tbody>${x.data.map((r) => `<tr>${!selectable ? "" : `<td><input type="checkbox" class="row-select" ${current === "quotes" && r.accepted_at ? "disabled " : ""}aria-label="${tr("Select row")}" data-id="${escapeHtml(r.id)}" onclick="toggleRowSelect('${escapeJs(r.id)}',this.checked)"></td>`}${fields.map((f) => `<td>${names[f]?.[r[f]] ?? cell(f, r[f])}</td>`).join("")}<td>${rowActions(r, m)}</td></tr>`).join("")}</tbody></table></div>${x.data.length ? "" : `<div class="empty">${tr("No")} ${moduleLabelLower} ${tr("found.")}</div>`}<div class="pager"><span class="muted">${tr("Page")} ${x.pagination.page} ${tr("of")} ${Math.max(1, x.pagination.pages)}</span><div class="pager-buttons"><button class="btn secondary" ${page <= 1 ? "disabled" : ""} onclick="page--;render()">${tr("Previous")}</button><button class="btn secondary" ${page >= x.pagination.pages ? "disabled" : ""} onclick="page++;render()">${tr("Next")}</button></div></div></section>`;
   } catch (e) {
-    el.innerHTML = `<div class="empty">${e.message}</div>`;
+    el.innerHTML = errorView(e);
   }
 }
 function updateBulkBar() {
@@ -2316,10 +2436,10 @@ function updateBulkBar() {
   const statusOptions = STATUS_OPTIONS[current];
   bar.style.display = "flex";
   bar.innerHTML = `<span class="muted">${selectedIds.size} ${tr("selected")}</span>${
-    statusOptions
-      ? `<select id="bulkStatus"><option value="">${tr("Set status…")}</option>${statusOptions.map((o) => `<option value="${o}">${title(o)}</option>`).join("")}</select><button class="btn secondary" onclick="bulkSetStatus()">${tr("Apply")}</button>`
+    statusOptions && may("update")
+      ? `<select id="bulkStatus" aria-label="${tr("Set status…")}"><option value="">${tr("Set status…")}</option>${statusOptions.map((o) => `<option value="${o}">${title(o)}</option>`).join("")}</select><button class="btn secondary" onclick="bulkSetStatus()">${tr("Apply")}</button>`
       : ""
-  }<button class="btn danger" onclick="bulkDelete()">${tr("Delete selected")}</button>`;
+  }${may("delete") ? `<button class="btn danger" onclick="bulkDelete()">${tr("Delete selected")}</button>` : ""}`;
 }
 function toggleSelectAll(checked) {
   $$(".row-select:not(:disabled)").forEach((cb) => {
@@ -2347,44 +2467,38 @@ async function bulkDelete() {
     ))
   )
     return;
-  try {
-    await Promise.all(
-      ids.map((id) => api(`/${current}/${id}`, { method: "DELETE" })),
-    );
+  const failed = await forEachRecord(ids, { method: "DELETE" });
+  if (!failed)
     toast(
       lang === "he"
         ? `${ids.length} ${recordWord} נמחקו`
         : `${ids.length} ${recordWord} deleted`,
     );
-    render();
-  } catch (e) {
-    toast(e.message);
-  }
+}
+// One refused record must not hide what happened to the others: all are tried, then the table is reloaded.
+async function forEachRecord(ids, request) {
+  const results = await Promise.allSettled(ids.map((id) => api(`/${current}/${id}`, request))),
+    failed = results.filter((x) => x.status === "rejected");
+  if (failed.length)
+    toast(
+      `${lang === "he" ? `${failed.length} מתוך ${ids.length} לא עודכנו` : `${failed.length} of ${ids.length} failed`}: ${failed[0].reason.message}`,
+    );
+  render();
+  return failed.length;
 }
 async function bulkSetStatus() {
   const status = $("#bulkStatus")?.value;
   const ids = [...selectedIds];
   if (!status || !ids.length) return;
-  try {
-    await Promise.all(
-      ids.map((id) =>
-        api(`/${current}/${id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ status }),
-        }),
-      ),
-    );
-    const recordWord =
-      lang === "he" ? (ids.length > 1 ? "רשומות" : "רשומה") : `record${ids.length > 1 ? "s" : ""}`;
+  const failed = await forEachRecord(ids, { method: "PATCH", body: JSON.stringify({ status }) });
+  const recordWord =
+    lang === "he" ? (ids.length > 1 ? "רשומות" : "רשומה") : `record${ids.length > 1 ? "s" : ""}`;
+  if (!failed)
     toast(
       lang === "he"
         ? `הסטטוס עודכן עבור ${ids.length} ${recordWord}`
         : `Status updated for ${ids.length} ${recordWord}`,
     );
-    render();
-  } catch (e) {
-    toast(e.message);
-  }
 }
 function rowActions(r, m) {
   const extra =
@@ -2393,27 +2507,27 @@ function rowActions(r, m) {
       : current === "employees"
         ? `<button class="btn secondary" onclick="employee360('${r.id}')">360°</button> `
         : current === "invoices"
-        ? `<button class="btn secondary" onclick="downloadProtected('/invoices/${r.id}/pdf','${escapeJs(r.number)}.pdf')">${tr("PDF")}</button> <button class="btn secondary" onclick="emailInvoice('${r.id}')">${tr("Email")}</button> `
+        ? `<button class="btn secondary" onclick="downloadProtected('/invoices/${r.id}/pdf','${escapeJs(r.number)}.pdf')">${tr("PDF")}</button> <button class="btn secondary" onclick="emailInvoice('${r.id}')" ${may("update") ? "" : "hidden"}>${tr("Email")}</button> `
         : current === "quotes"
-        ? `<button class="btn secondary" onclick="downloadProtected('/quotes/${r.id}/pdf','${escapeJs(r.number)}.pdf')">${tr("PDF")}</button> <button class="btn secondary" onclick="emailQuote('${r.id}')">${tr("Email")}</button> <button class="btn secondary" onclick="copyQuoteLink('${escapeJs(r.public_token)}')">${tr("Copy link")}</button> ${r.status === "accepted" ? `<button class="btn" onclick="convertQuoteToInvoice('${r.id}')">${tr("Convert to invoice")}</button> ` : ""}`
+        ? `<button class="btn secondary" onclick="downloadProtected('/quotes/${r.id}/pdf','${escapeJs(r.number)}.pdf')">${tr("PDF")}</button> <button class="btn secondary" onclick="emailQuote('${r.id}')" ${may("update") ? "" : "hidden"}>${tr("Email")}</button> <button class="btn secondary" onclick="copyQuoteLink('${escapeJs(r.public_token)}')">${tr("Copy link")}</button> ${r.status === "accepted" && may("create") ? `<button class="btn" onclick="convertQuoteToInvoice('${r.id}')">${tr("Convert to invoice")}</button> ` : ""}`
         : current === "payroll"
           ? `<button class="btn secondary" onclick="downloadProtected('/payroll/${r.id}/pdf','payslip-${escapeJs(r.month)}.pdf')">${tr("PDF")}</button> `
-          : current === "service_requests" && r.status !== "closed" && !r.resolved_at
+          : current === "service_requests" && may("create", "work_orders") && r.status !== "closed" && !r.resolved_at
           ? `<button class="btn" onclick="convertServiceRequestToWorkOrder('${r.id}')">${tr("Convert to work order")}</button> `
-          : current === "work_orders"
+          : current === "work_orders" && may("update")
           ? `${!r.check_in_at ? `<button class="btn secondary" onclick="workOrderCheckIn('${r.id}')">${tr("Check in")}</button> ` : !r.check_out_at ? `<button class="btn secondary" onclick="workOrderCheckOut('${r.id}')">${tr("Check out")}</button> ` : r.status !== "completed" ? `<button class="btn" onclick="workOrderComplete('${r.id}')">${tr("Complete")}</button> ` : ""}`
           : current === "documents"
           ? `<button class="btn secondary" onclick="downloadProtected('/files/${r.id}/download','${escapeJs(r.name)}')">${tr("Download")}</button> `
           : current === "notifications" && !r.read_at
             ? `<button class="btn secondary" onclick="markNotificationRead('${r.id}')">${tr("Mark read")}</button> `
-            : current === "leave_requests" && r.status === "pending"
+            : current === "leave_requests" && may("update") && r.status === "pending"
               ? `<button class="btn" onclick="decideLeave('${r.id}','approved')">${tr("Approve")}</button> <button class="btn danger" onclick="decideLeave('${r.id}','rejected')">${tr("Reject")}</button> `
               : "";
   return (
     extra +
     (m.readOnly || (current === "quotes" && r.accepted_at)
       ? ""
-      : `<button class="btn secondary" onclick="openEdit('${r.id}')">${tr("Edit")}</button> <button class="btn danger" onclick="removeRecord('${r.id}')">${tr("Delete")}</button>`)
+      : `${may("update") ? `<button class="btn secondary" onclick="openEdit('${r.id}')">${tr("Edit")}</button>` : ""} ${may("delete") ? `<button class="btn danger" onclick="removeRecord('${r.id}')">${tr("Delete")}</button>` : ""}`)
   );
 }
 async function markNotificationRead(id) {
@@ -2436,23 +2550,35 @@ async function decideLeave(id, decision) {
     toast(e.message);
   }
 }
+const DEAL_STAGES = ["qualification", "proposal", "negotiation", "won", "lost"];
+// The server gives at most 100 records at a time.
+async function allRows(url) {
+  const rows = [];
+  for (let n = 1, pages = 1; n <= pages; n++) {
+    const x = await api(`${url}${url.includes("?") ? "&" : "?"}limit=100&page=${n}`);
+    rows.push(...x.data);
+    pages = x.pagination.pages;
+  }
+  return rows;
+}
 async function pipeline() {
   const el = $("#content");
   el.innerHTML = skeletonPipeline();
   try {
-    const x = await api("/deals?limit=100");
-    cache.deals = x.data;
-    const stages = ["qualification", "proposal", "negotiation", "won", "lost"];
+    const deals = await allRows("/deals");
+    cache.deals = deals;
+    const stages = DEAL_STAGES;
     const q = search.trim().toLowerCase(),
-      data = q ? x.data.filter((d) => d.title.toLowerCase().includes(q)) : x.data;
-    el.innerHTML = `<div class="page-head"><div><span class="eyebrow">${title("crm")}</span><h1>${tr("Sales pipeline")}</h1><p class="muted">${tr("Track value, probability and expected close across every opportunity.")}</p></div><button class="btn" onclick="openCreate()">＋ ${tr("New deal")}</button></div><div class="toolbar"><input class="input" value="${escapeHtml(search)}" placeholder="${tr("Search deals…")}" onkeydown="if(event.key==='Enter'){search=this.value;render()}"><button class="btn secondary" onclick="search=$('.toolbar .input').value;render()">${tr("Filter")}</button><button class="btn secondary" onclick="exportCsv()">⇩ ${tr("Export CSV")}</button></div><div class="pipeline">${stages
+      data = q ? deals.filter((d) => d.title.toLowerCase().includes(q)) : deals;
+    el.innerHTML = `<div class="page-head"><div><span class="eyebrow">${title("crm")}</span><h1>${tr("Sales pipeline")}</h1><p class="muted">${tr("Track value, probability and expected close across every opportunity.")}</p></div>${may("create") ? `<button class="btn" onclick="openCreate()">＋ ${tr("New deal")}</button>` : ""}</div><div class="toolbar"><input class="input" value="${escapeHtml(search)}" placeholder="${tr("Search deals…")}" onkeydown="if(event.key==='Enter'){search=this.value;render()}"><button class="btn secondary" onclick="search=$('.toolbar .input').value;render()">${tr("Filter")}</button><button class="btn secondary" onclick="exportCsv()">⇩ ${tr("Export CSV")}</button></div><div class="pipeline" tabindex="0" role="region" aria-label="${tr("Sales pipeline")}">${stages
       .map((s) => {
-        const rows = data.filter((d) => d.stage === s);
-        return `<div class="column"><div class="column-head"><span>${title(s)}</span><span class="badge">${rows.length}</span></div>${rows.map((d) => `<div class="deal-card" onclick="openEdit('${d.id}')"><b>${escapeHtml(d.title)}</b><div class="muted" style="margin-top:5px">${tr("Close")} ${date(d.expected_close) || tr("not set")}</div><div class="deal-value">${money(d.value)}</div><div class="progress" style="margin-top:9px"><i style="width:${d.probability || 0}%"></i></div></div>`).join("")}</div>`;
+        // A deal saved with a stage the board does not have waits in the first column instead of vanishing.
+        const rows = data.filter((d) => (stages.includes(d.stage) ? d.stage : stages[0]) === s);
+        return `<div class="column"><div class="column-head"><span>${title(s)}</span><span class="badge">${rows.length}</span></div>${rows.map((d) => `<div class="deal-card" ${may("update") ? `role="button" tabindex="0" onclick="openEdit('${d.id}')"` : ""}><b>${escapeHtml(d.title)}</b><div class="muted" style="margin-top:5px">${tr("Close")} ${date(d.expected_close) || tr("not set")}</div><div class="deal-value">${money(d.value)}</div><div class="progress" style="margin-top:9px"><i style="width:${d.probability || 0}%"></i></div></div>`).join("")}</div>`;
       })
       .join("")}</div>`;
   } catch (e) {
-    el.innerHTML = `<div class="empty">${e.message}</div>`;
+    el.innerHTML = errorView(e);
   }
 }
 function openCreate() {
@@ -2462,14 +2588,25 @@ function openCreate() {
 function openEdit(id) {
   openForm((cache[current] || []).find((x) => x.id === id));
 }
-function openForm(record) {
+async function openForm(record) {
   const m = modules[current],
     fields = m.fields || [];
+  // A new invoice, quote or transaction starts with today's date and the VAT rate from the business settings.
+  const defaults = {};
+  if (!record && fields.includes("vat_rate")) {
+    const today = new Date().toLocaleDateString("sv-SE");
+    Object.assign(defaults, { issue_date: today, date: today });
+    try {
+      defaults.vat_rate = (await api("/vat-rate")).vat_rate;
+    } catch (e) {
+      return toast(e.message);
+    }
+  }
   document.body.insertAdjacentHTML(
     "beforeend",
-    `<div class="modal-backdrop" id="modal"><form class="modal" id="recordForm"><div class="card-head"><div><span class="eyebrow">${record ? tr("Update") : tr("Create")}</span><h2>${record ? tr("Edit") : tr("New")} ${lang === "he" ? title(m.label) : m.label.replace(/s$/, "")}</h2></div><button type="button" class="icon-btn" aria-label="${tr("Close")}" onclick="$('#modal').remove()">×</button></div><div class="form-grid">${fields.map((f) => inputField(f, record?.[f])).join("")}</div><div class="modal-actions"><button type="button" class="btn secondary" onclick="$('#modal').remove()">${tr("Cancel")}</button><button class="btn">${record ? tr("Save changes") : tr("Create record")}</button></div></form></div>`,
+    `<div class="modal-backdrop" id="modal"><form class="modal" id="recordForm"><div class="card-head"><div><span class="eyebrow">${record ? tr("Update") : tr("Create")}</span><h2>${lang === "he" ? `${title(m.label)} – ${record ? "עריכה" : "חדש"}` : `${record ? "Edit" : "New"} ${m.label.replace(/s$/, "")}`}</h2></div><button type="button" class="icon-btn" aria-label="${tr("Close")}" onclick="$('#modal').remove()">×</button></div><div class="form-grid">${fields.filter((f) => f !== "mime_type").map((f) => inputField(f, record ? (record[f] ?? null) : defaults[f])).join("")}</div><div class="modal-actions"><button type="button" class="btn secondary" onclick="$('#modal').remove()">${tr("Cancel")}</button><button class="btn">${record ? tr("Save changes") : tr("Create record")}</button></div></form></div>`,
   );
-  if (current === "invoices" || current === "quotes") wireVatCalculation();
+  if (current === "invoices" || current === "quotes") wireVatCalculation(record);
   wireNamePickers();
   $("#recordForm").onsubmit = async (e) => {
     e.preventDefault();
@@ -2516,6 +2653,8 @@ function openForm(record) {
       toast(tr("Enter a phone number or email so you have a way to reach them"));
       return;
     }
+    const save = $("#recordForm .modal-actions .btn:not(.secondary)");
+    save.disabled = true;
     try {
       await api(`/${current}${record ? "/" + record.id : ""}`, {
         method: record ? "PATCH" : "POST",
@@ -2525,6 +2664,7 @@ function openForm(record) {
       toast(record ? tr("Record updated") : tr("Record created"));
       render();
     } catch (e) {
+      save.disabled = false;
       toast(e.message);
     }
   };
@@ -2535,21 +2675,17 @@ async function wireNamePickers() {
     const entity = select.dataset.picker,
       current_ = select.dataset.current;
     try {
-      const x = await api(`/${entity}?limit=100`);
-      const labelFor = (r) =>
-        r.company_name || r.full_name || r.name || r.title || r.number || r.id;
-      const options = x.data.map(
-        (r) =>
-          `<option value="${escapeHtml(r.id)}" ${r.id === current_ ? "selected" : ""}>${escapeHtml(labelFor(r))}</option>`,
-      );
-      select.innerHTML = `<option value="">— ${tr("Select")} —</option>${options.join("")}`;
-      if (current_) select.value = current_;
+      const rows = await api(`/options/${entity}`);
+      // The saved choice stays even when it is no longer in the list, so saving the form cannot wipe it.
+      if (current_ && !rows.some((r) => r.id === current_)) rows.unshift({ id: current_, label: current_ });
+      select.innerHTML = `<option value="">— ${tr("Select")} —</option>${rows.map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.label)}</option>`).join("")}`;
+      select.value = current_ || "";
     } catch {
       select.innerHTML = `<option value="${escapeHtml(current_ || "")}">${current_ ? escapeHtml(current_) : "— " + tr("Select") + " —"}</option>`;
     }
   }
 }
-function wireVatCalculation() {
+function wireVatCalculation(record) {
   const subtotalEl = $('#recordForm input[name="subtotal"]'),
     vatRateEl = $('#recordForm input[name="vat_rate"]'),
     vatAmountEl = $('#recordForm input[name="vat_amount"]'),
@@ -2568,7 +2704,8 @@ function wireVatCalculation() {
   };
   subtotalEl.addEventListener("input", recalc);
   vatRateEl.addEventListener("input", recalc);
-  recalc();
+  // A saved document keeps its amounts until someone changes the sum or the rate.
+  if (!record) recalc();
 }
 const STATUS_OPTIONS = {
   customers: ["active", "inactive"],
@@ -2588,11 +2725,23 @@ const STATUS_OPTIONS = {
   work_orders: ["scheduled", "in_progress", "completed", "cancelled"],
   assets: ["active", "inactive", "retired"],
 };
+// Fields that hold the id of another record, and the list its name comes from.
+const PICKER_ENTITY = {
+  customer_id: "customers",
+  employee_id: "employees",
+  assigned_employee_id: "employees",
+  asset_id: "assets",
+  service_request_id: "service_requests",
+  work_order_id: "work_orders",
+  assigned_to: "users",
+  role_id: "roles",
+};
 const TYPE_OPTIONS = {
   transactions: ["income", "expense"],
   communications: ["email", "phone", "meeting", "note"],
 };
-function inputField(f, v = "") {
+// v is undefined for a new record and null for an empty field of a saved one.
+function inputField(f, v) {
   const types = {
     email: "email",
     phone: "tel",
@@ -2635,7 +2784,8 @@ function inputField(f, v = "") {
       "done",
       "pending",
     ],
-    stage: ["new", "qualified", "proposal", "negotiation", "won", "lost"],
+    stage: current === "deals" ? DEAL_STAGES : ["new", "qualified", "proposal", "negotiation", "won", "lost"],
+    access_role: ["employee", "manager", "administrator"],
     priority: ["low", "medium", "high", "urgent"],
     type: TYPE_OPTIONS[current] || ["income", "expense", "email", "phone", "meeting", "note"],
     category:
@@ -2650,7 +2800,7 @@ function inputField(f, v = "") {
     employment_type: ["full_time", "part_time", "temporary", "contract"],
   };
   if (f === "active")
-    return `<div class="field"><label><input name="active" type="checkbox" value="1" ${Number(v) !== 0 ? "checked" : ""}> ${tr("Active rule")}</label></div>`;
+    return `<div class="field"><label><input name="active" type="checkbox" value="1" ${Number(v ?? 1) !== 0 ? "checked" : ""}> ${tr("Active rule")}</label></div>`;
   if (f === "tags") {
     let list = [];
     try {
@@ -2660,19 +2810,13 @@ function inputField(f, v = "") {
     }
     return `<div class="field"><label>${tr("Tags")}</label><input name="tags" type="text" value="${escapeHtml(list.join(", "))}" placeholder="${tr("vip, contract, referral")}"><small class="muted">${tr("Comma-separated")}</small></div>`;
   }
-  const PICKER_ENTITY = {
-    customer_id: "customers",
-    employee_id: "employees",
-    assigned_employee_id: "employees",
-    asset_id: "assets",
-    service_request_id: "service_requests",
-    work_order_id: "work_orders",
-    assigned_to: "users",
-  };
   if (PICKER_ENTITY[f])
     return `<div class="field"><label>${title(f)}</label><select name="${f}" data-picker="${PICKER_ENTITY[f]}" data-current="${escapeHtml(v || "")}"><option value="${escapeHtml(v || "")}">${v ? tr("Loading…") : "— " + tr("Select") + " —"}</option></select></div>`;
-  if (options[f])
-    return `<div class="field"><label>${title(f)}</label><select name="${f}">${options[f].map((o) => `<option value="${o}" ${v === o ? "selected" : ""}>${title(o)}</option>`).join("")}</select></div>`;
+  if (options[f]) {
+    // A saved value that is not in the list is offered too; otherwise saving would silently replace it.
+    const list = v === undefined || options[f].includes(v) ? options[f] : [v, ...options[f]];
+    return `<div class="field"><label>${title(f)}</label><select name="${f}">${list.map((o) => `<option value="${escapeHtml(o ?? "")}" ${v === o ? "selected" : ""}>${o ? title(o) : "—"}</option>`).join("")}</select></div>`;
+  }
   if (
     [
       "notes",
@@ -2689,9 +2833,12 @@ function inputField(f, v = "") {
   )
     return `<div class="field" style="grid-column:1/-1"><label>${title(f)}</label><textarea name="${f}" rows="3">${escapeHtml(v || "")}</textarea></div>`;
   let value = v ?? "";
-  if (types[f] === "datetime-local" && value)
-    value = String(value).slice(0, 16);
-  return `<div class="field"><label>${title(f)}</label><input name="${f}" type="${types[f] || (["amount", "value", "score", "probability", "progress", "budget", "spent", "salary", "base_salary", "bonuses", "deductions", "tax", "net_salary", "subtotal", "vat_rate", "vat_amount", "total", "balance", "days", "minutes"].includes(f) ? "number" : "text")}" value="${escapeHtml(value)}" ${["company_name", "full_name", "title", "name", "number", "start_at"].includes(f) ? "required" : ""}></div>`;
+  if (types[f] === "datetime-local" && value) {
+    // Times the server wrote are in UTC, times typed into a form are local.
+    const at = new Date(value);
+    value = (/Z$/.test(value) ? new Date(at - at.getTimezoneOffset() * 60000).toISOString() : String(value)).slice(0, 16);
+  }
+  return `<div class="field"><label>${title(f)}</label><input name="${f}" type="${types[f] || (["amount", "value", "score", "probability", "progress", "budget", "spent", "salary", "base_salary", "bonuses", "deductions", "tax", "net_salary", "subtotal", "vat_rate", "vat_amount", "total", "balance", "days", "minutes"].includes(f) ? 'number" step="any' : "text")}" value="${escapeHtml(value)}" ${["company_name", "full_name", "title", "name", "number", "start_at", "issue_date", "vat_rate", ...(current === "transactions" ? ["date", "amount"] : [])].includes(f) ? "required" : ""}></div>`;
 }
 function confirmDialog(message) {
   return new Promise((resolve) => {
@@ -2721,7 +2868,7 @@ function promptForm(title, fields, submitLabel = tr("Submit"), note = "") {
                       `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`,
                   )
                   .join("")}</select>`
-              : `<input name="${escapeHtml(f.name)}" type="${f.type || "text"}" value="${escapeHtml(f.value || "")}" ${f.required ? "required" : ""}>`
+              : `<input name="${escapeHtml(f.name)}" type="${f.type || "text"}"${f.autocomplete ? ` autocomplete="${f.autocomplete}"` : ""}${f.type === "number" ? ' step="any"' : ""} value="${escapeHtml(f.value || "")}" ${f.required ? "required" : ""}>`
           }</div>`,
       )
       .join("");
@@ -2786,11 +2933,11 @@ async function inviteUser() {
       },
     ], tr("Send invite"));
     if (!data) return;
-    await api("/auth/users/invite", {
+    const x = await api("/auth/users/invite", {
       method: "POST",
       body: JSON.stringify(data),
     });
-    toast(tr("Invite sent"));
+    toast(tr(x.emailSent ? "Invite sent" : "The user was added, but the invitation email was not sent"));
     render();
   } catch (e) {
     toast(e.message);
@@ -2853,7 +3000,7 @@ async function globalSearch(e) {
       ? x
           .map(
             (r) =>
-              `<div class="search-result" onclick="goToSearchResult('${escapeJs(r.type)}','${escapeJs(r.id)}')"><b>${escapeHtml(r.title)}</b><small class="muted" style="display:block">${title(r.type)}</small></div>`,
+              `<div class="search-result" role="button" tabindex="0" onclick="goToSearchResult('${escapeJs(r.type)}','${escapeJs(r.id)}')"><b>${escapeHtml(r.title)}</b><small class="muted" style="display:block">${title(r.type)}</small></div>`,
           )
           .join("")
       : `<div class="search-result muted">${tr("No results")}</div>`;
@@ -2869,7 +3016,13 @@ async function goToSearchResult(type, id) {
   $(".sidebar")?.classList.remove("open");
   if (type === "customers") return customer360(id);
   await render();
-  if (type !== "documents") openEdit(id);
+  if (type === "documents" || !may("update")) return;
+  try {
+    const x = await api(`/${type}?id=${encodeURIComponent(id)}`);
+    if (x.data[0]) openForm(x.data[0]);
+  } catch (e) {
+    toast(e.message);
+  }
 }
 function openModule(k) {
   if (!modules[k]) return;
@@ -2883,10 +3036,7 @@ async function logout() {
   try {
     await api("/auth/logout", { method: "POST" });
   } catch {}
-  notificationController?.abort();
-  localStorage.removeItem("accessToken");
-  token = "";
-  user = null;
+  endSession();
   loginView();
 }
 function toggleTheme() {
@@ -2906,27 +3056,8 @@ function toggleLanguage() {
 }
 async function exportCsv() {
   try {
-    let r = await fetch(API + `/export/${current}.csv`, {
-      credentials: "include",
-      headers: { Authorization: "Bearer " + token },
-    });
-    if (r.status === 401 && localStorage.accessToken) {
-      const rr = await fetch(API + "/auth/refresh", {
-        method: "POST",
-        credentials: "include",
-        headers: { "X-CSRF-Token": getCsrfToken() },
-      });
-      if (rr.ok) {
-        const x = await rr.json();
-        token = x.token;
-        localStorage.accessToken = token;
-        r = await fetch(API + `/export/${current}.csv`, {
-          credentials: "include",
-          headers: { Authorization: "Bearer " + token },
-        });
-      }
-    }
-    if (!r.ok) throw Error("Export failed");
+    const r = await authFetch(`/export/${current}.csv`);
+    if (!r.ok) throw Error(tr("Export failed"));
     const blob = await r.blob(),
       a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -3020,7 +3151,7 @@ function staticPaletteActions() {
     },
   ];
   for (const [k, m] of Object.entries(modules)) {
-    if (k === "dashboard") continue;
+    if (k === "dashboard" || !may("read", k)) continue;
     actions.push({
       label: `${tr("Go to")} ${title(m.label)}`,
       hint: title(m.group),
@@ -3029,7 +3160,7 @@ function staticPaletteActions() {
     });
   }
   for (const [k, m] of Object.entries(modules)) {
-    if (m.readOnly || !m.fields?.length) continue;
+    if (m.readOnly || !m.fields?.length || !may("create", k)) continue;
     actions.push({
       label: `${tr("New")} ${lang === "he" ? title(m.label) : m.label.replace(/s$/, "")}`,
       hint: tr("Create"),
@@ -3040,7 +3171,7 @@ function staticPaletteActions() {
       },
     });
   }
-  actions.push({
+  if (may("write", "users")) actions.push({
     label: tr("Invite user"),
     hint: tr("Create"),
     icon: "＋",
@@ -3149,7 +3280,37 @@ function openCommandPalette() {
   };
   input.focus();
 }
+// Every dialog and the sign-in form get what a screen reader and a keyboard need, in one place.
+let labelCount = 0;
+function describeFields(root) {
+  for (const label of $$(".field > label:not([for])", root)) {
+    const field = label.parentElement.querySelector("input,select,textarea");
+    if (!field || label.contains(field)) continue;
+    field.id ||= `field-${++labelCount}`;
+    label.htmlFor = field.id;
+  }
+}
+new MutationObserver((changes) => {
+  for (const node of changes.flatMap((c) => [...c.addedNodes])) {
+    if (!node.classList?.contains("modal-backdrop")) continue;
+    describeFields(node);
+    const box = $(".modal", node) || node;
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "true");
+    box.setAttribute("aria-label", $("h2", box)?.textContent || $("p", box)?.textContent || tr("Search business records"));
+    if (!node.contains(document.activeElement)) $("input:not([readonly]),select,textarea,button", $(".form-grid", box) || box)?.focus();
+  }
+}).observe(document.body, { childList: true });
 document.addEventListener("keydown", (e) => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches?.('[role="button"]')) {
+    e.preventDefault();
+    e.target.click();
+  }
+  if (e.key === "Escape") {
+    $("#searchResults")?.classList.remove("show");
+    // A record form stays open: Escape there would throw away what was typed.
+    $$(".modal-backdrop").at(-1)?.querySelector("#confirmCancel,#promptCancel,#pwCancel")?.click();
+  }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
     if (!$("#app .app")) return;
     e.preventDefault();
@@ -3161,17 +3322,15 @@ async function init() {
   document.documentElement.dataset.theme = localStorage.theme || "light";
   applyLangAttrs();
   const deepModule = location.pathname.match(/^\/crm\/([^/?#]+)/)?.[1];
-  current =
-    location.hash.slice(1) ||
-    (deepModule && modules[deepModule] ? deepModule : "dashboard");
-  if (!token) return loginView();
+  current = [location.hash.slice(1), deepModule].find((m) => modules[m]) || "dashboard";
+  // A link from a reset or invite email opens its form, also for someone who is signed in.
+  if (!token || /^#(reset|invite)=/.test(location.hash)) return loginView();
   try {
     user = await api("/auth/me");
-    appView();
   } catch {
-    localStorage.removeItem("accessToken");
-    token = "";
-    loginView();
+    endSession();
+    return loginView();
   }
+  appView();
 }
 init();

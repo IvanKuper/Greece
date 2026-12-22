@@ -1,9 +1,28 @@
+// Names of the workspace page (public/crm.js), used inside page.evaluate.
+/* global token:writable, current:writable, openModule, openCreate, inputField */
 const puppeteer = require("puppeteer-core");
 const { AxePuppeteer } = require("@axe-core/puppeteer");
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const { db } = require("../src/db");
 
 const base = process.env.E2E_BASE_URL || "http://localhost:3000";
+
+// The six digits an authenticator app shows for this secret (base32 of "Hello!" and four more bytes) right now.
+const TOTP_SECRET = "JBSWY3DPEHPK3PXP";
+function totpCode() {
+  const step = Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const mac = crypto.createHmac("sha1", Buffer.from("48656c6c6f21deadbeef", "hex")).update(step).digest(),
+    at = mac[mac.length - 1] & 15;
+  return String((mac.readUInt32BE(at) & 0x7fffffff) % 1000000).padStart(6, "0");
+}
+const signIn = async (page) => {
+  await page.waitForSelector('#loginForm button[type="submit"]');
+  await page.type('#loginForm input[name="email"]', "admin@greece.co.il");
+  await page.type('#loginForm input[name="password"]', "Admin123!");
+  await page.click('#loginForm button[type="submit"]');
+};
 
 const clickSubmit = (page) =>
   page.click('#stable-contact-form button[type="submit"]');
@@ -191,10 +210,7 @@ const clickSubmit = (page) =>
       crmErrors = [];
     crmPage.on("pageerror", (error) => crmErrors.push(error.message));
     await crmPage.goto(base + "/crm", { waitUntil: "networkidle0" });
-    await crmPage.waitForSelector('#loginForm button[type="submit"]');
-    await crmPage.type('#loginForm input[name="email"]', "admin@greece.co.il");
-    await crmPage.type('#loginForm input[name="password"]', "Admin123!");
-    await crmPage.click('#loginForm button[type="submit"]');
+    await signIn(crmPage);
     await crmPage.waitForFunction(() =>
       document.body.textContent.includes("Executive overview"),
     );
@@ -205,10 +221,56 @@ const clickSubmit = (page) =>
       0,
       "CRM has critical accessibility violations",
     );
+    console.log("✓ CRM login and authenticated dashboard");
+
+    // After 15 minutes the token is no longer accepted: the next call renews it and the screen still loads.
+    await crmPage.evaluate(() => {
+      token = localStorage.accessToken = "expired";
+      openModule("invoices");
+    });
+    await crmPage.waitForSelector("#content table");
+    assert.notEqual(await crmPage.evaluate(() => localStorage.accessToken), "expired");
+    console.log("✓ An expired sign-in is renewed");
+
+    await crmPage.evaluate(() => openCreate());
+    await crmPage.waitForSelector('#recordForm [name="subtotal"]');
+    await crmPage.type('#recordForm [name="subtotal"]', "1234.5");
+    const amounts = await crmPage.evaluate(() => {
+      const f = document.querySelector("#recordForm").elements;
+      return { rate: Number(f.vat_rate.value), vat: Number(f.vat_amount.value), total: Number(f.total.value), valid: f.subtotal.checkValidity(), dated: Boolean(f.issue_date.value) };
+    });
+    assert.ok(amounts.rate > 0 && amounts.valid && amounts.dated, "a new invoice starts with VAT and a date and takes agorot");
+    assert.equal(amounts.vat, Math.round(1234.5 * amounts.rate) / 100);
+    assert.equal(amounts.total, Math.round((1234.5 + amounts.vat) * 100) / 100);
+    assert.equal(await crmPage.$$eval("#recordForm input, #recordForm select, #recordForm textarea", (f) => f.filter((x) => !x.labels.length).length), 0, "every field has a label");
+    console.log("✓ New invoice form: VAT, agorot and labels");
+
+    // An old value that the list does not offer survives opening and saving the form.
+    const kept = await crmPage.evaluate(() => {
+      document.querySelector("#modal").remove();
+      current = "deals";
+      const read = (html) => { const box = document.createElement("div"); box.innerHTML = html; return box.querySelector("select").value; };
+      return [read(inputField("stage", "new")), read(inputField("stage", "won")), read(inputField("stage", null)), read(inputField("stage"))];
+    });
+    assert.deepEqual(kept, ["new", "won", "", "qualification"]);
     assert.deepEqual(crmErrors, [], "CRM emitted browser errors");
     await crmPage.close();
-    console.log("✓ CRM login and authenticated dashboard");
+    console.log("✓ Editing keeps values that are not in a list");
+
+    db.prepare("UPDATE users SET two_factor_enabled=1,two_factor_secret=? WHERE email=?").run(TOTP_SECRET, "admin@greece.co.il");
+    const context = await browser.createBrowserContext(),
+      codePage = await context.newPage();
+    await codePage.goto(base + "/crm#reset=already-used", { waitUntil: "networkidle0" });
+    await codePage.click("#pwCancel");
+    await signIn(codePage);
+    await codePage.waitForSelector('#promptFormEl [name="code"]');
+    await codePage.type('#promptFormEl [name="code"]', totpCode());
+    await codePage.click("#promptFormEl .btn:not(.secondary)");
+    await codePage.waitForFunction(() => document.querySelector("#content .kpis"));
+    await context.close();
+    console.log("✓ Sign-in with a two-factor code, also from a reset link");
   } finally {
+    db.prepare("UPDATE users SET two_factor_enabled=0,two_factor_secret=NULL WHERE email=? AND two_factor_secret=?").run("admin@greece.co.il", TOTP_SECRET);
     db.prepare("DELETE FROM leads WHERE email=?").run(
       "e2e-contact@example.com",
     );

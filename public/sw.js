@@ -1,4 +1,4 @@
-const CACHE = "greece-pwa-v1";
+const CACHE = "greece-pwa-v2";
 const OFFLINE_URL = "/offline.html";
 const PRECACHE = ["/", "/offline.html", "/manifest.json"];
 
@@ -53,19 +53,17 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Network first: an old script next to a new page breaks the screen. The cache only covers being offline.
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const network = fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        })
-        .catch(() => cached);
-      return cached || network;
-    }),
+    fetch(request)
+      .then((response) => {
+        if (response.ok) {
+          const copy = response.clone();
+          caches.open(CACHE).then((cache) => cache.put(request, copy));
+        }
+        return response;
+      })
+      .catch(async () => (await caches.match(request)) || Response.error()),
   );
 });
 

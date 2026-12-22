@@ -503,7 +503,24 @@ app.use((req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.type("html").send(html);
 });
+// What the person can fix comes back in plain words instead of "Unexpected server error".
+const DB_PROBLEMS = {
+  SQLITE_CONSTRAINT_UNIQUE: [409, "This number or value is already in use"],
+  SQLITE_CONSTRAINT_NOTNULL: [400, "A required field is missing"],
+};
+const personError = (err, req) => {
+  if (err.code === "SQLITE_CONSTRAINT_FOREIGNKEY")
+    return req.method === "DELETE"
+      ? [409, "Other records use this one, so it cannot be deleted"]
+      : [400, "A linked record was not found"];
+  if (DB_PROBLEMS[err.code]) return DB_PROBLEMS[err.code];
+  return err.expose && err.status < 500 ? [err.status, err.message] : null;
+};
 app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const known = personError(err, req);
+  // SQLite names the column only in the text: "NOT NULL constraint failed: invoices.number".
+  if (known) return res.status(known[0]).json({ error: { message: known[1], field: /constraint failed: \w+\.(\w+)$/.exec(err.message)?.[1] } });
   console.error(err);
   try {
     db.prepare(
