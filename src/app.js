@@ -17,6 +17,11 @@ const { businessOSRoutes } = require("./business-os");
 const app = express();
 app.set("trust proxy", 1);
 app.disable("x-powered-by");
+// This is the portfolio demo: search engines should list only the real business site.
+app.use((req, res, next) => {
+  res.setHeader("X-Robots-Tag", "noindex");
+  next();
+});
 if (process.env.NODE_ENV === "production") {
   app.use((req, res, next) => {
     if (req.secure || req.get("x-forwarded-proto") === "https") return next();
