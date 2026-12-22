@@ -83,6 +83,31 @@ test("a file comes back unchanged, and one above the role cannot be read, opened
   assert.equal((await call("administrator", "PATCH", `/documents/${secret.id}`, { access_role: "manager" })).status, 200);
 });
 
+test("the name of a file above the role shows in no list", async () => {
+  const customer = (await db.prepare("SELECT id FROM customers LIMIT 1").get()).id,
+    add = (name, access_role) => call("super_admin", "POST", "/documents", { name, access_role, entity_type: "customer", entity_id: customer });
+  await add("Letter-SECRET", "administrator");
+  await add("Letter-OPEN", "read_only");
+  for (const role of ["manager", "read_only", "administrator"])
+    for (const url of ["/documents?limit=100", "/documents?search=Letter", "/search?q=Letter", "/export/documents.csv", `/customers/${customer}/360`]) {
+      const text = await (await call(role, "GET", url)).text();
+      assert.deepEqual([text.includes("Letter-OPEN"), text.includes("Letter-SECRET")], [true, role === "administrator"], `${role} ${url}`);
+    }
+});
+
+test("old leave requests that were stored for everyone are shown to nobody", async () => {
+  await db.prepare("INSERT INTO notifications(id,user_id,type,title,created_at,updated_at) VALUES('old',NULL,'leave','OLD-LEAVE','2099-01-01','x')").run();
+  for (const url of ["/notifications?limit=100", "/export/notifications.csv", "/dashboard"])
+    assert.ok(!(await (await call("employee", "GET", url)).text()).includes("OLD-LEAVE"), url);
+});
+
+test("a visitor's request that could not be saved shows in monitoring", async () => {
+  const r = await s.send("POST", "/public/applications", { job_id: "gone", full_name: "Visitor", phone: "050-0000000", email: "v@example.com" });
+  assert.equal(r.status, 400);
+  await new Promise((done) => setTimeout(done, 100));
+  assert.equal((await db.prepare("SELECT count(*) n FROM monitoring_events WHERE event_type='unhandled_error'").get()).n > 0, true);
+});
+
 test("messages to customers go out only from roles that manage customers", async () => {
   await db.prepare("INSERT INTO provider_integrations(id,provider,category,mode,created_at,updated_at) VALUES('w','whatsapp','x','sandbox','x','x') ON CONFLICT DO NOTHING").run();
   for (const role of Object.keys(s.users)) {
