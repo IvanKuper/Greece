@@ -264,7 +264,7 @@ test("a signed quote can no longer be edited or deleted", async () => {
   const accept = await fetch(`${base}/api/v1/public/quotes/${signed.public_token}/accept`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ signed_name: "Customer" }),
+    body: JSON.stringify({ version: signed.updated_at, signed_name: "Customer" }),
   });
   assert.equal(accept.status, 200);
   for (const role of [AC, SA]) {

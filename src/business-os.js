@@ -1255,10 +1255,7 @@ function businessOSRoutes(app) {
           },
         });
       if (q.status === "draft")
-        db.prepare("UPDATE quotes SET status='sent',updated_at=? WHERE id=? AND status='draft'").run(
-          now(),
-          q.id,
-        );
+        db.prepare("UPDATE quotes SET status='sent' WHERE id=? AND status='draft'").run(q.id);
       audit(req, "quote.email", "quote", q.id, null, {
         number: q.number,
         to: q.email,
@@ -1374,6 +1371,8 @@ function businessOSRoutes(app) {
         notes: q.notes,
         created_at: q.created_at,
         accepted_at: q.accepted_at,
+        // Sent back with the signature, so nobody signs a quote that was edited after it was opened.
+        version: q.updated_at,
         company_name: q.company_name,
         contact_name: q.contact_name,
       },
@@ -1386,6 +1385,9 @@ function businessOSRoutes(app) {
       },
     });
   });
+  // Without the version from the page (an old tab) nobody knows which price was on the screen.
+  const quoteChanged = (res) =>
+    res.status(409).json({ error: { code: "QUOTE_CHANGED", message: "This quote was updated after you opened it. Please check it again." } });
   app.post("/api/v1/public/quotes/:token/accept", (req, res) => {
     const q = db.prepare("SELECT * FROM quotes WHERE public_token=?").get(
       req.params.token,
@@ -1401,11 +1403,12 @@ function businessOSRoutes(app) {
         .json({ error: { message: "This quote has already been accepted" } });
     if (q.valid_until && q.valid_until < now().slice(0, 10))
       return res.status(400).json({ error: { message: "This quote has expired" } });
-    const signedName = String(req.body.signed_name || "").trim();
+    const signedName = String(req.body.signed_name || "").trim().slice(0, 200);
     if (!signedName)
       return res
         .status(400)
         .json({ error: { message: "Please type your name to accept" } });
+    if (req.body.version !== q.updated_at) return quoteChanged(res);
     const ts = now();
     db.prepare(
       "UPDATE quotes SET status='accepted',accepted_at=?,signed_name=?,signed_ip=?,updated_at=? WHERE id=?",
@@ -1434,6 +1437,7 @@ function businessOSRoutes(app) {
       return res
         .status(400)
         .json({ error: { message: "This quote has already been accepted" } });
+    if (req.body?.version !== q.updated_at) return quoteChanged(res);
     db.prepare("UPDATE quotes SET status='rejected',updated_at=? WHERE id=?").run(
       now(),
       q.id,
@@ -1495,8 +1499,8 @@ function businessOSRoutes(app) {
       .prepare("SELECT * FROM customers WHERE portal_token=?")
       .get(req.params.token);
     if (!customer) return res.sendStatus(404);
-    const title = String(req.body.title || "").trim(),
-      description = String(req.body.description || "").trim();
+    const title = String(req.body.title || "").trim().slice(0, 200),
+      description = String(req.body.description || "").trim().slice(0, 5000);
     if (!title)
       return res.status(400).json({ error: { message: "A title is required" } });
     const count = db.prepare("SELECT count(*) n FROM service_requests").get().n,

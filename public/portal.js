@@ -12,7 +12,7 @@ const STATUS_HE = {
   open: "פתוח", in_progress: "בטיפול", resolved: "נפתר", closed: "סגור",
   scheduled: "מתוזמן", retired: "הוצא משימוש", inactive: "לא פעיל",
 };
-const st = (s) => STATUS_HE[s] || s;
+const st = (s) => STATUS_HE[s] || esc(s);
 
 async function load() {
   if (!token) {
@@ -21,6 +21,7 @@ async function load() {
   }
   try {
     const r = await fetch(`/api/v1/public/portal/${encodeURIComponent(token)}`);
+    if (r.status !== 404 && !r.ok) throw new Error();
     if (!r.ok) {
       app.innerHTML = '<h1>האזור האישי לא נמצא</h1><p class="muted">ייתכן שהקישור שגוי. פנו אלינו לקבלת קישור מעודכן.</p>';
       return;
@@ -122,8 +123,8 @@ function renderRequestForm() {
   area.innerHTML = `
     <button class="btn-accept" id="newRequestBtn" type="button" style="width:auto;padding:10px 20px">+ פתח קריאת שירות חדשה</button>
     <div id="newRequestForm" style="display:none;margin-top:14px">
-      <div class="field"><label for="reqTitle">כותרת</label><input id="reqTitle" type="text" /></div>
-      <div class="field"><label for="reqDescription">תיאור</label><input id="reqDescription" type="text" /></div>
+      <div class="field"><label for="reqTitle">כותרת</label><input id="reqTitle" type="text" maxlength="200" /></div>
+      <div class="field"><label for="reqDescription">תיאור</label><input id="reqDescription" type="text" maxlength="5000" /></div>
       <div id="reqError"></div>
       <button class="btn-accept" id="submitRequestBtn" type="button">שלח קריאה</button>
     </div>
@@ -151,11 +152,10 @@ async function submitServiceRequest() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title, description }),
     });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error?.message || "שגיאה");
+    if (!r.ok) throw new Error();
     load();
-  } catch (e) {
-    errEl.textContent = e.message;
+  } catch {
+    errEl.textContent = "שגיאה, נסו שוב";
     btn.disabled = false;
   }
 }
