@@ -12,6 +12,7 @@ const {
   audit,
   userView,
   issueSession,
+  validTotp,
 } = require("./auth");
 const mailer = require("./mailer");
 const push = require("./push");
@@ -248,7 +249,11 @@ async function createBackup(userId) {
   }
 }
 function businessOSRoutes(app) {
-  app.get("/api/v1/public/business", (req, res) => res.json(settings()));
+  app.get("/api/v1/public/business", (req, res) => {
+    // Only what the public pages show: the table also holds internal settings.
+    const all = settings();
+    res.json(Object.fromEntries(["company_name", "company_number", "phone", "email", "address", "hours", "privacy_email"].map((k) => [k, all[k]])));
+  });
   app.get(
     "/api/v1/business-settings",
     authenticate,
@@ -973,7 +978,8 @@ function businessOSRoutes(app) {
   app.get(
     "/api/v1/backups/:id/download",
     authenticate,
-    permit("settings.read"),
+    // The file holds every table, password hashes included: no role but super_admin ("*") matches this.
+    permit("backups.download"),
     (req, res) => {
       const row = db
         .prepare("SELECT * FROM backup_runs WHERE id=? AND status='completed'")
@@ -1139,6 +1145,8 @@ function businessOSRoutes(app) {
       res.status(201).json(db.prepare("SELECT * FROM quotes WHERE id=?").get(qid));
     },
   );
+  const refuseSigned = (res) =>
+    res.status(409).json({ error: { message: "A signed quote can no longer be changed. Create a new quote instead." } });
   app.patch(
     "/api/v1/quotes/:id",
     authenticate,
@@ -1146,6 +1154,7 @@ function businessOSRoutes(app) {
     (req, res) => {
       const before = db.prepare("SELECT * FROM quotes WHERE id=?").get(req.params.id);
       if (!before) return res.sendStatus(404);
+      if (before.accepted_at) return refuseSigned(res);
       const data = {
           ...Object.fromEntries(
             QUOTE_FIELDS.filter((k) => req.body[k] !== undefined).map((k) => [
@@ -1171,6 +1180,7 @@ function businessOSRoutes(app) {
     (req, res) => {
       const before = db.prepare("SELECT * FROM quotes WHERE id=?").get(req.params.id);
       if (!before) return res.sendStatus(404);
+      if (before.accepted_at) return refuseSigned(res);
       db.prepare("DELETE FROM quotes WHERE id=?").run(req.params.id);
       audit(req, "quote.delete", "quote", req.params.id, before, null);
       res.sendStatus(204);
@@ -1268,7 +1278,7 @@ function businessOSRoutes(app) {
           },
         });
       if (q.status === "draft")
-        db.prepare("UPDATE quotes SET status='sent',updated_at=? WHERE id=?").run(
+        db.prepare("UPDATE quotes SET status='sent',updated_at=? WHERE id=? AND status='draft'").run(
           now(),
           q.id,
         );
@@ -1771,6 +1781,10 @@ function passkeyRoutes(app) {
     authenticate,
     async (req, res, next) => {
       try {
+        // A passkey is a way in that skips the code, so adding one needs the current code.
+        const me = db.prepare("SELECT two_factor_enabled,two_factor_secret FROM users WHERE id=?").get(req.user.sub);
+        if (me?.two_factor_enabled && !validTotp(me.two_factor_secret, req.body?.code))
+          return res.status(403).json({ error: { message: "Enter your current authenticator code to add a passkey" } });
         const sw = await import("@simplewebauthn/server"),
           r = rp(req),
           existing = db
