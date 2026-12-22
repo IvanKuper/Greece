@@ -1,5 +1,6 @@
 const params = new URLSearchParams(location.search);
       const token = params.get("token");
+      let version;
       const app = document.getElementById("app");
       const money = (v) =>
         new Intl.NumberFormat("he-IL", { style: "currency", currency: "ILS", minimumFractionDigits: Number(v || 0) % 1 ? 2 : 0, maximumFractionDigits: 2 }).format(Number(v || 0));
@@ -34,6 +35,7 @@ const params = new URLSearchParams(location.search);
       }
 
       function render({ quote: q, items, company }) {
+        version = q.version;
         const expired = q.valid_until && q.valid_until < new Date().toISOString().slice(0, 10) && !q.accepted_at && q.status !== "converted";
         app.innerHTML = `
           <div>
@@ -92,13 +94,15 @@ const params = new URLSearchParams(location.search);
           const r = await fetch(`/api/v1/public/quotes/${encodeURIComponent(token)}/accept`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ signed_name: name }),
+            body: JSON.stringify({ signed_name: name, version }),
           });
-          const j = await r.json();
-          if (!r.ok) throw new Error(j.error?.message || "שגיאה");
-          load();
-        } catch (e) {
-          errEl.textContent = e.message;
+          // Changed, expired or signed meanwhile: show the quote as it is now.
+          await load();
+          if (r.status === 409 && document.getElementById("error"))
+            document.getElementById("error").textContent = "ההצעה עודכנה אחרי שפתחתם אותה. בדקו את הפרטים והסכום ואשרו שוב.";
+          else if (!r.ok && document.getElementById("error")) document.getElementById("error").textContent = "שגיאה, נסו שוב";
+        } catch {
+          errEl.textContent = "שגיאה, נסו שוב";
           acceptBtn.disabled = rejectBtn.disabled = false;
         }
       }

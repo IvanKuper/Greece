@@ -64,6 +64,21 @@ test("an invoice without a due date is never overdue; a late one is, and says if
   assert.match(note.message, /LATE.*did not get a reminder email/);
 });
 
+test("a customer signs only the quote that was on the screen", async () => {
+  const q = await (await call("accountant", "POST", "/quotes", { number: "Q-SEEN", title: "Cleaning", status: "sent", subtotal: 100, vat_rate: 18, vat_amount: 18, total: 118 })).json(),
+    url = `/public/quotes/${q.public_token}`,
+    seen = (await (await s.send("GET", url)).json()).quote;
+  await new Promise((r) => setTimeout(r, 5));
+  await call("accountant", "PATCH", `/quotes/${q.id}`, { subtotal: 1000, vat_amount: 180, total: 1180 });
+  const old = await s.send("POST", url + "/accept", { signed_name: "Customer", version: seen.version });
+  assert.deepEqual([old.status, (await old.json()).error.code], [409, "QUOTE_CHANGED"]);
+  assert.equal((await db.prepare("SELECT accepted_at FROM quotes WHERE id=?").get(q.id)).accepted_at, null);
+  const now = (await (await s.send("GET", url)).json()).quote;
+  assert.equal(now.total, 1180);
+  assert.equal((await s.send("POST", url + "/accept", { signed_name: "x".repeat(5000), version: now.version })).status, 200);
+  assert.equal((await db.prepare("SELECT signed_name FROM quotes WHERE id=?").get(q.id)).signed_name.length, 200);
+});
+
 test("an invoice paid while reminders go out stays paid", async () => {
   const mailer = require("../src/mailer"),
     real = mailer.sendOverdueReminder;

@@ -271,7 +271,34 @@ const clickSubmit = (page) =>
     await codePage.waitForFunction(() => document.querySelector("#content .kpis"));
     await context.close();
     console.log("✓ Sign-in with a two-factor code, also from a reset link");
+
+    // What a customer sees on a phone: the portal, and a quote whose price changes while it is open.
+    const stamp = new Date().toISOString(),
+      customer = db.prepare("SELECT id FROM customers LIMIT 1").get(),
+      quotePage = await browser.newPage();
+    db.prepare("UPDATE customers SET portal_token='e2e-portal' WHERE id=?").run(customer.id);
+    db.prepare("INSERT INTO quotes(id,number,title,customer_id,status,subtotal,vat_rate,vat_amount,total,public_token,created_at,updated_at) VALUES('e2e-quote','Q-E2E','ניקיון משרדים',?,'sent',100,18,18,118,'e2e-token',?,?)").run(customer.id, stamp, stamp);
+    await quotePage.setViewport({ width: 390, height: 844 });
+    for (const url of ["/portal.html?token=e2e-portal", "/quote.html?token=e2e-token"]) {
+      await quotePage.goto(base + url, { waitUntil: "networkidle0" });
+      if (url.startsWith("/portal")) await quotePage.click("#newRequestBtn");
+      assert.ok(await quotePage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), url + " fits a phone");
+      const found = (await new AxePuppeteer(quotePage).analyze()).violations.filter((v) => ["critical", "serious"].includes(v.impact));
+      assert.deepEqual(found.map((v) => v.id + " " + v.nodes[0].target), [], url);
+    }
+    db.prepare("UPDATE quotes SET subtotal=1000,vat_amount=180,total=1180,updated_at='changed' WHERE id='e2e-quote'").run();
+    await quotePage.type("#signedName", "Customer");
+    await quotePage.click("#acceptBtn");
+    await quotePage.waitForFunction(() => document.querySelector("#error")?.textContent.includes("עודכנה"));
+    assert.match(await quotePage.$eval(".grand", (e) => e.textContent), /1,180/);
+    await quotePage.type("#signedName", "Customer");
+    await quotePage.click("#acceptBtn");
+    await quotePage.waitForFunction(() => document.querySelector(".badge.accepted"));
+    await quotePage.close();
+    console.log("✓ Customer portal and quote signing on a phone");
   } finally {
+    db.prepare("DELETE FROM quotes WHERE id='e2e-quote'").run();
+    db.prepare("UPDATE customers SET portal_token=NULL WHERE portal_token='e2e-portal'").run();
     db.prepare("UPDATE users SET two_factor_enabled=0,two_factor_secret=NULL WHERE email=? AND two_factor_secret=?").run("admin@greece.co.il", TOTP_SECRET);
     db.prepare("DELETE FROM leads WHERE email=?").run(
       "e2e-contact@example.com",

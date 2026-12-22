@@ -12,7 +12,7 @@ const STATUS_HE = {
   open: "פתוח", in_progress: "בטיפול", resolved: "נפתר", closed: "סגור",
   scheduled: "מתוזמן", retired: "הוצא משימוש", inactive: "לא פעיל",
 };
-const st = (s) => STATUS_HE[s] || s;
+const st = (s) => STATUS_HE[s] || esc(s);
 
 async function load() {
   if (!token) {
@@ -151,11 +151,10 @@ async function submitServiceRequest() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title, description }),
     });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error?.message || "שגיאה");
+    if (!r.ok) throw new Error();
     load();
-  } catch (e) {
-    errEl.textContent = e.message;
+  } catch {
+    errEl.textContent = "שגיאה, נסו שוב";
     btn.disabled = false;
   }
 }
