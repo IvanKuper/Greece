@@ -143,16 +143,6 @@ test("no role ever receives a password hash or a two-factor secret", async () =>
   assert.deepEqual(found, []);
 });
 
-test("replacing two-factor authentication needs the current code", async () => {
-  const id = users.employee,
-    before = userRow(id).two_factor_secret;
-  db.prepare("UPDATE users SET two_factor_enabled=1 WHERE id=?").run(id);
-  assert.equal((await call(EM, "POST", "/auth/2fa/setup")).status, 409);
-  assert.equal(userRow(id).two_factor_secret, before);
-  db.prepare("UPDATE users SET two_factor_enabled=0 WHERE id=?").run(id);
-  assert.equal((await call(EM, "POST", "/auth/2fa/setup")).status, 200);
-});
-
 test("an administrator cannot become, create or take over a super_admin", async () => {
   const me = users.administrator,
     boss = users.super_admin,
@@ -173,7 +163,7 @@ test("an administrator cannot become, create or take over a super_admin", async 
   assert.equal(userRow(boss).role_id, superRole);
   assert.notEqual(userRow(boss).email, "taken@example.com");
   assert.equal(userRow(other).role_id, roleId("employee"));
-  // Nobody changes their own role, so at least one super_admin always remains.
+  // Nobody changes their own role.
   assert.equal((await call(SA, "PATCH", `/users/${boss}/role`, { role_id: roleId("employee") })).status, 403);
 });
 
@@ -187,6 +177,81 @@ test("a role change goes through its own route, is logged and ends open sessions
   assert.ok(db.prepare("SELECT 1 FROM audit_logs WHERE action='users.role' AND entity_id=?").get(id));
   assert.equal((await fetch(base + "/api/v1/auth/me", { headers: { authorization: "Bearer " + old } })).status, 401);
   assert.equal((await call(SA, "PATCH", `/users/${id}/role`, { role_id: roleId("super_admin") })).status, 200);
+});
+
+const post = (url, body, token) =>
+  fetch(base + "/api/v1" + url, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...from(), ...(token && { authorization: "Bearer " + token }) },
+    body: JSON.stringify(body),
+  });
+
+test("a link sent before a promotion to super_admin stops working", async () => {
+  const password = "Another-password1",
+    invite = await (
+      await call(AD, "POST", "/auth/users/invite", { name: "Y", email: "y@example.com", role_id: await roleId("employee") })
+    ).json(),
+    id = (await db.prepare("SELECT id FROM users WHERE email='y@example.com'").get()).id,
+    reset = await (await post("/auth/password/forgot", { email: "y@example.com" })).json();
+  assert.equal((await call(SA, "PATCH", `/users/${id}/role`, { role_id: await roleId("super_admin") })).status, 200);
+  assert.equal((await post("/auth/users/accept-invite", { token: invite.developmentToken, password })).status, 400);
+  assert.equal((await post("/auth/password/reset", { token: reset.developmentToken, password })).status, 400);
+});
+
+function totp(secret) {
+  const bits = [...secret].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join(""),
+    key = Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2))),
+    step = Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const h = crypto.createHmac("sha1", key).update(step).digest();
+  return String((h.readUInt32BE(h[19] & 15) & 0x7fffffff) % 1000000).padStart(6, "0");
+}
+
+test("two-factor cannot be turned off, replaced or skipped without the current code", async () => {
+  const id = await addUser("employee"),
+    token = await login(id),
+    { secret } = await (await post("/auth/2fa/setup", {}, token)).json(),
+    status = async (url, code) => (await post(url, { code }, token)).status,
+    wrong = () => String((Number(totp(secret)) + 1) % 1000000).padStart(6, "0");
+  assert.equal(await status("/auth/2fa/enable", totp(secret)), 200);
+  assert.equal(await status("/auth/2fa/setup"), 409);
+  assert.equal(await status("/auth/2fa/disable", wrong()), 400);
+  assert.equal(await status("/auth/passkeys/register/options"), 403);
+  assert.equal(await status("/auth/passkeys/register/options", wrong()), 403);
+  assert.equal((await userRow(id)).two_factor_secret, secret);
+  assert.equal(await status("/auth/passkeys/register/options", totp(secret)), 200);
+  assert.equal(await status("/auth/2fa/disable", totp(secret)), 200);
+});
+
+test("a user cannot be given another user's email in different capitals", async () => {
+  const other = await addUser("employee"),
+    boss = (await userRow(users.super_admin)).email;
+  assert.equal((await call(AD, "PATCH", `/users/${other}`, { email: boss.toUpperCase() })).status, 409);
+  assert.equal((await call(AD, "PATCH", `/users/${other}`, { email: " New@Example.com " })).status, 200);
+  assert.equal((await userRow(other)).email, "new@example.com");
+});
+
+test("two-factor codes cannot be guessed without limit", async () => {
+  const token = await login(await addUser("employee")),
+    codes = [];
+  for (let i = 0; i < 13; i++)
+    codes.push(
+      (
+        await fetch(base + "/api/v1/auth/2fa/disable", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer " + token, "x-forwarded-for": "10.77.0.1" },
+          body: '{"code":"000000"}',
+        })
+      ).status,
+    );
+  assert.equal(codes[0], 400);
+  assert.equal(codes[12], 429);
+});
+
+test("the public site gets only the public business details", async () => {
+  await call(SA, "PUT", "/business-settings/internal_note", { value: "secret" });
+  const shown = await (await fetch(base + "/api/v1/public/business")).json();
+  assert.deepEqual(Object.keys(shown).sort(), ["address", "company_name", "company_number", "email", "hours", "phone", "privacy_email"]);
 });
 
 test("a signed quote can no longer be edited or deleted", async () => {
@@ -247,10 +312,17 @@ test("a restart keeps the administrator's own password", () => {
 test("the public development password never survives into production", () => {
   assert.equal(start("b.db", "./src/db").status, 0);
   assert.notEqual(start("b.db", "./src/db", { NODE_ENV: "production" }).status, 0);
+  const published = "replace-with-a-unique-password-of-at-least-8-characters";
+  assert.notEqual(start("b.db", "./src/db", { ...PROD, INITIAL_ADMIN_PASSWORD: published }).status, 0);
+  inFile("b.db", (d) =>
+    d.prepare("INSERT INTO sessions VALUES('s',(SELECT id FROM users),'h','','','2026-01-01','2099-01-01',NULL)").run(),
+  );
   assert.equal(start("b.db", "./src/db", PROD).status, 0);
   inFile("b.db", (d) => {
-    const all = d.prepare("SELECT password_hash h FROM users").all();
+    const all = d.prepare("SELECT password_hash h,email FROM users").all();
     assert.equal(all.length, 1);
+    assert.equal(all[0].email, PROD.INITIAL_ADMIN_EMAIL);
+    assert.ok(d.prepare("SELECT revoked_at FROM sessions WHERE id='s'").get().revoked_at, "old sessions end");
     assert.ok(bcrypt.compareSync(PROD.INITIAL_ADMIN_PASSWORD, all[0].h));
   });
 });
@@ -272,9 +344,11 @@ test("production refuses to start without its own signing secrets", () => {
   const both = { JWT_SECRET: "a".repeat(40), JWT_REFRESH_SECRET: "b".repeat(40) };
   assert.equal(start("d.db", "./src/auth", { ...PROD, ...both }).status, 0);
   for (const missing of Object.keys(both)) {
-    const r = start("d.db", "./src/auth", { ...PROD, ...both, [missing]: "" });
-    assert.notEqual(r.status, 0, missing);
-    assert.match(r.stderr, /JWT_SECRET and JWT_REFRESH_SECRET/);
+    for (const bad of ["", "replace-with-a-long-random-secret"]) {
+      const r = start("d.db", "./src/auth", { ...PROD, ...both, [missing]: bad });
+      assert.notEqual(r.status, 0, missing);
+      assert.match(r.stderr, /JWT_SECRET and JWT_REFRESH_SECRET/);
+    }
   }
   assert.equal(start("d.db", "./src/auth").status, 0, "development still works without them");
 });

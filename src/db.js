@@ -17,18 +17,23 @@ const seed=db.transaction(()=>{for(const [name,p] of Object.entries(permissions)
 // Databases created before read_only became an explicit list still hold the wildcard, which also opened settings.
 db.prepare("UPDATE roles SET permissions=? WHERE name='read_only' AND permissions='[\"*.read\"]'").run(JSON.stringify(permissions.read_only));
 // An administrator is created only when there is none, so a restart never replaces a chosen password.
-// The one exception: the public development password is replaced when its database starts in production.
-const DEV_PASSWORD='Admin123!',production=process.env.NODE_ENV==='production';
+// The one exception: a password published in this repository is replaced when its database starts in production.
+const DEV_PASSWORD='Admin123!',PUBLISHED=[DEV_PASSWORD,'replace-with-a-unique-password-of-at-least-8-characters'],production=process.env.NODE_ENV==='production';
 const role=db.prepare("SELECT id FROM roles WHERE name='super_admin'").get();
-const admins=db.prepare('SELECT id,password_hash FROM users WHERE role_id=?').all(role.id);
-const exposed=production?admins.filter(a=>bcrypt.compareSync(DEV_PASSWORD,a.password_hash)):[];
+const admins=db.prepare('SELECT id,email,password_hash FROM users WHERE role_id=?').all(role.id);
+const exposed=production?admins.filter(a=>PUBLISHED.some(p=>bcrypt.compareSync(p,a.password_hash))):[];
 if(!admins.length||exposed.length){
  const adminEmail=String(process.env.INITIAL_ADMIN_EMAIL||'admin@greece.co.il').trim().toLowerCase(),adminName=String(process.env.INITIAL_ADMIN_NAME||'System Administrator').trim();
  const initialPassword=process.env.INITIAL_ADMIN_PASSWORD||(production?null:DEV_PASSWORD);
- if(!initialPassword)throw new Error('No administrator with a private password exists. Set INITIAL_ADMIN_PASSWORD before starting.');
+ if(!initialPassword||(production&&PUBLISHED.includes(initialPassword)))throw new Error('No administrator with a private password exists. Set INITIAL_ADMIN_PASSWORD before starting.');
  if(initialPassword.length<(production?12:8))throw new Error('INITIAL_ADMIN_PASSWORD must contain at least 8 characters in development or 12 characters in production.');
  const passwordHash=bcrypt.hashSync(initialPassword,12),ts=now();
- for(const a of exposed)db.prepare('UPDATE users SET password_hash=?,updated_at=? WHERE id=?').run(passwordHash,ts,a.id);
+ for(const a of exposed){
+  db.prepare('UPDATE users SET password_hash=?,updated_at=? WHERE id=?').run(passwordHash,ts,a.id);
+  db.prepare('UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL').run(ts,a.id);
+  // The development account takes the configured sign-in name, or the owner could not sign in.
+  if(a.email==='admin@greece.co.il'&&!db.prepare('SELECT 1 FROM users WHERE lower(email)=? AND id<>?').get(adminEmail,a.id))db.prepare('UPDATE users SET name=?,email=? WHERE id=?').run(adminName,adminEmail,a.id);
+ }
  if(!admins.length)db.prepare('INSERT INTO users(id,name,email,password_hash,role_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET password_hash=excluded.password_hash,role_id=excluded.role_id,verified=1').run(id(),adminName,adminEmail,passwordHash,role.id,ts,ts);
 }
 if(!db.prepare('SELECT 1 FROM customers LIMIT 1').get()){const ts=now(),uid=db.prepare('SELECT id FROM users LIMIT 1').get().id,c1=id(),c2=id();db.prepare('INSERT INTO customers(id,company_name,contact_name,email,phone,address,status,owner_id,tags,notes,custom_fields,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(c1,'Alpha Industries','Ronit Levi','office@alpha.co.il','03-5550100','Tel Aviv','active',uid,'["enterprise","maintenance"]','Strategic customer','{}',ts,ts);db.prepare('INSERT INTO customers(id,company_name,contact_name,email,phone,address,status,owner_id,tags,notes,custom_fields,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(c2,'Nova Logistics','Daniel Cohen','daniel@nova.co.il','03-5550122','Ashdod','active',uid,'["logistics"]','Growing account','{}',ts,ts);

@@ -2161,11 +2161,21 @@ async function togglePushNotifications() {
 async function registerPasskey() {
   if (!window.PublicKeyCredential)
     return toast(tr("Passkeys are not supported by this browser"));
+  let code;
+  if (user.twoFactorEnabled) {
+    const data = await promptForm(
+      tr("Register passkey"),
+      [{ name: "code", label: tr("Current authenticator code"), required: true }],
+      tr("Confirm"),
+    );
+    if (!data || !data.code) return;
+    code = data.code;
+  }
   try {
     const options = prepareRegistrationOptions(
         await api("/auth/passkeys/register/options", {
           method: "POST",
-          body: "{}",
+          body: JSON.stringify({ code }),
         }),
       ),
       credential = await navigator.credentials.create({ publicKey: options }),
@@ -2290,7 +2300,7 @@ async function tableView() {
     const moduleLabel = title(m.label),
       moduleLabelLower = moduleLabel.toLowerCase(),
       addLabel = lang === "he" ? moduleLabel : m.label.replace(/s$/, "");
-    el.innerHTML = `<div class="page-head"><div><span class="eyebrow">${title(m.group)}</span><h1>${moduleLabel}</h1><p class="muted">${x.pagination.total} ${tr("records · centrally managed and audited")}</p></div>${current === "users" ? `<button class="btn" onclick="inviteUser()">＋ ${tr("Invite user")}</button>` : m.readOnly ? "" : `<button class="btn" onclick="openCreate()">＋ ${tr("Add")} ${addLabel}</button>`}</div><div class="toolbar"><input class="input" value="${escapeHtml(search)}" placeholder="${tr("Search")} ${moduleLabelLower}…" onkeydown="if(event.key==='Enter'){search=this.value;page=1;render()}"><button class="btn secondary" onclick="search=$('.toolbar .input').value;page=1;render()">${tr("Filter")}</button><button class="btn secondary" onclick="exportCsv()">⇩ ${tr("Export CSV")}</button>${current === "invoices" ? `<button class="btn secondary" onclick="downloadBusinessReport()">${tr("Export Excel")}</button>` : ""}${current === "payroll" ? `<button class="btn secondary" onclick="downloadPayslipBatch()">${tr("Download payslips (PDF)")}</button>` : ""}</div><div id="bulkBar" class="toolbar" style="display:none"></div><section class="card table-card"><div class="table-scroll"><table><thead><tr>${selectCol}${fields.map((f) => `<th>${title(f)}</th>`).join("")}<th>${tr("Actions")}</th></tr></thead><tbody>${x.data.map((r) => `<tr>${m.readOnly ? "" : `<td><input type="checkbox" class="row-select" aria-label="${tr("Select row")}" data-id="${escapeHtml(r.id)}" onclick="toggleRowSelect('${escapeJs(r.id)}',this.checked)"></td>`}${fields.map((f) => `<td>${cell(f, r[f])}</td>`).join("")}<td>${rowActions(r, m)}</td></tr>`).join("")}</tbody></table></div>${x.data.length ? "" : `<div class="empty">${tr("No")} ${moduleLabelLower} ${tr("found.")}</div>`}<div class="pager"><span class="muted">${tr("Page")} ${x.pagination.page} ${tr("of")} ${Math.max(1, x.pagination.pages)}</span><div class="pager-buttons"><button class="btn secondary" ${page <= 1 ? "disabled" : ""} onclick="page--;render()">${tr("Previous")}</button><button class="btn secondary" ${page >= x.pagination.pages ? "disabled" : ""} onclick="page++;render()">${tr("Next")}</button></div></div></section>`;
+    el.innerHTML = `<div class="page-head"><div><span class="eyebrow">${title(m.group)}</span><h1>${moduleLabel}</h1><p class="muted">${x.pagination.total} ${tr("records · centrally managed and audited")}</p></div>${current === "users" ? `<button class="btn" onclick="inviteUser()">＋ ${tr("Invite user")}</button>` : m.readOnly ? "" : `<button class="btn" onclick="openCreate()">＋ ${tr("Add")} ${addLabel}</button>`}</div><div class="toolbar"><input class="input" value="${escapeHtml(search)}" placeholder="${tr("Search")} ${moduleLabelLower}…" onkeydown="if(event.key==='Enter'){search=this.value;page=1;render()}"><button class="btn secondary" onclick="search=$('.toolbar .input').value;page=1;render()">${tr("Filter")}</button><button class="btn secondary" onclick="exportCsv()">⇩ ${tr("Export CSV")}</button>${current === "invoices" ? `<button class="btn secondary" onclick="downloadBusinessReport()">${tr("Export Excel")}</button>` : ""}${current === "payroll" ? `<button class="btn secondary" onclick="downloadPayslipBatch()">${tr("Download payslips (PDF)")}</button>` : ""}</div><div id="bulkBar" class="toolbar" style="display:none"></div><section class="card table-card"><div class="table-scroll"><table><thead><tr>${selectCol}${fields.map((f) => `<th>${title(f)}</th>`).join("")}<th>${tr("Actions")}</th></tr></thead><tbody>${x.data.map((r) => `<tr>${m.readOnly ? "" : `<td><input type="checkbox" class="row-select" ${current === "quotes" && r.accepted_at ? "disabled " : ""}aria-label="${tr("Select row")}" data-id="${escapeHtml(r.id)}" onclick="toggleRowSelect('${escapeJs(r.id)}',this.checked)"></td>`}${fields.map((f) => `<td>${cell(f, r[f])}</td>`).join("")}<td>${rowActions(r, m)}</td></tr>`).join("")}</tbody></table></div>${x.data.length ? "" : `<div class="empty">${tr("No")} ${moduleLabelLower} ${tr("found.")}</div>`}<div class="pager"><span class="muted">${tr("Page")} ${x.pagination.page} ${tr("of")} ${Math.max(1, x.pagination.pages)}</span><div class="pager-buttons"><button class="btn secondary" ${page <= 1 ? "disabled" : ""} onclick="page--;render()">${tr("Previous")}</button><button class="btn secondary" ${page >= x.pagination.pages ? "disabled" : ""} onclick="page++;render()">${tr("Next")}</button></div></div></section>`;
   } catch (e) {
     el.innerHTML = `<div class="empty">${e.message}</div>`;
   }
@@ -2312,7 +2322,7 @@ function updateBulkBar() {
   }<button class="btn danger" onclick="bulkDelete()">${tr("Delete selected")}</button>`;
 }
 function toggleSelectAll(checked) {
-  $$(".row-select").forEach((cb) => {
+  $$(".row-select:not(:disabled)").forEach((cb) => {
     cb.checked = checked;
     if (checked) selectedIds.add(cb.dataset.id);
     else selectedIds.delete(cb.dataset.id);

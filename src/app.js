@@ -67,6 +67,7 @@ const loginLimiter = rateLimit({
   limit: 12,
   skipSuccessfulRequests: true,
 });
+app.use("/api/v1/auth/passkeys/register/options", loginLimiter);
 const publicFormLimiter = rateLimit({
   windowMs: 10 * 60000,
   limit: 8,
