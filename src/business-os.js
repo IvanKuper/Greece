@@ -15,6 +15,7 @@ const {
   can,
   mayOpenFile,
   isFileRole,
+  openFilesOnly,
 } = require("./auth");
 const mailer = require("./mailer");
 const push = require("./push");
@@ -252,6 +253,7 @@ async function createBackup(userId) {
   }
 }
 function businessOSRoutes(app) {
+  const { cleaned, filled, OWN_NOTIFICATIONS } = require("./api");
   app.get("/api/v1/public/business", (req, res) => {
     // Only what the public pages show: the table also holds internal settings.
     const all = settings();
@@ -259,7 +261,8 @@ function businessOSRoutes(app) {
   });
   // The invoice, quote and transaction forms start from this rate; the people who fill them cannot read all settings.
   app.get("/api/v1/vat-rate", authenticate, (req, res) =>
-    res.json({ vat_rate: Number(settings().vat_rate) || 0 }),
+    // NaN (empty, or an old "17%") goes out as null, so the form asks for the rate instead of taking 0.
+    res.json({ vat_rate: Number(settings().vat_rate || NaN) }),
   );
   app.get(
     "/api/v1/business-settings",
@@ -344,7 +347,7 @@ function businessOSRoutes(app) {
           customer.id,
         ),
         documents: all(
-          "SELECT * FROM documents WHERE entity_type='customer' AND entity_id=? ORDER BY created_at DESC",
+          `SELECT * FROM documents WHERE entity_type='customer' AND entity_id=? AND ${openFilesOnly(req.user)} ORDER BY created_at DESC`,
           customer.id,
         ),
         activities: all(
@@ -1059,8 +1062,7 @@ function businessOSRoutes(app) {
       res.json({ ok: true });
     },
   );
-  const { cleaned, filled } = require("./api");
-  const QUOTE_FIELDS = [
+    const QUOTE_FIELDS = [
     "number",
     "customer_id",
     "lead_id",
@@ -1704,7 +1706,7 @@ function businessOSRoutes(app) {
     const send = () => {
       const rows = db
           .prepare(
-            "SELECT * FROM notifications WHERE (user_id=? OR user_id IS NULL) AND read_at IS NULL ORDER BY created_at DESC LIMIT 20",
+            `SELECT * FROM notifications WHERE ${OWN_NOTIFICATIONS} AND read_at IS NULL ORDER BY created_at DESC LIMIT 20`,
           )
           .all(req.user.sub),
         json = JSON.stringify(rows);
@@ -1972,9 +1974,11 @@ async function checkOverdueInvoices() {
         )
         .all();
     for (const inv of overdue) {
-      db.prepare(
-        "UPDATE invoices SET status='overdue',updated_at=? WHERE id=?",
+      // It may have been paid while the emails before this one went out.
+      const { changes } = db.prepare(
+        "UPDATE invoices SET status='overdue',updated_at=? WHERE id=? AND status='sent'",
       ).run(now(), inv.id);
+      if (!changes) continue;
       const reminder = inv.email
         ? await mailer
             .sendOverdueReminder({

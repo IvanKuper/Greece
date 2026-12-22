@@ -64,6 +64,31 @@ test("an invoice without a due date is never overdue; a late one is, and says if
   assert.match(note.message, /LATE.*did not get a reminder email/);
 });
 
+test("an invoice paid while reminders go out stays paid", async () => {
+  const mailer = require("../src/mailer"),
+    real = mailer.sendOverdueReminder;
+  const customer = (await db.prepare("SELECT customer_id id FROM invoices WHERE number='INV-1001'").get()).id;
+  for (const number of ["RACE-1", "RACE-2"]) await invoice({ number, due_date: "2020-01-01", status: "sent", customer_id: customer });
+  const reminded = [];
+  mailer.sendOverdueReminder = async ({ invoiceNumber }) => {
+    reminded.push(invoiceNumber);
+    // The other one is paid while this email is on its way.
+    await db.prepare("UPDATE invoices SET status='paid' WHERE number LIKE 'RACE-%' AND number<>?").run(invoiceNumber);
+    return { sent: true };
+  };
+  await require("../src/business-os").checkOverdueInvoices().finally(() => (mailer.sendOverdueReminder = real));
+  const rows = await db.prepare("SELECT status FROM invoices WHERE number LIKE 'RACE-%' ORDER BY status").all();
+  assert.deepEqual([rows.map((r) => r.status), reminded.length], [["overdue", "paid"], 1]);
+});
+
+test("a VAT setting that is not a number is asked for, never taken as 0", async () => {
+  const set = (v) => db.prepare("UPDATE business_settings SET value=? WHERE key='vat_rate'").run(v);
+  for (const [stored, expected] of [["17%", null], ["", null], ["0", 0], ["18", 18]]) {
+    await set(stored);
+    assert.equal((await (await call("accountant", "GET", "/vat-rate")).json()).vat_rate, expected, stored);
+  }
+});
+
 test("mistakes in a form come back as something the person can fix", async () => {
   const blank = await invoice({ number: "BLANK-LINKS", customer_id: "", due_date: "", total: "", status: "" });
   assert.deepEqual([blank.status, blank.body.customer_id, blank.body.total, blank.body.status], [201, null, 0, "draft"]);

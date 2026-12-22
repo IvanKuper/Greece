@@ -520,7 +520,9 @@ app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
   const known = personError(err, req);
   // SQLite names the column only in the text: "NOT NULL constraint failed: invoices.number".
-  if (known) return res.status(known[0]).json({ error: { message: known[1], field: /constraint failed: \w+\.(\w+)$/.exec(err.message)?.[1] } });
+  const answer = () => res.status(known[0]).json({ error: { message: known[1], field: /constraint failed: \w+\.(\w+)$/.exec(err.message)?.[1] } });
+  // Whoever is signed in reads the message and corrects the form; a visitor's lost request must show in Monitoring too.
+  if (known && (req.user || err.expose)) return answer();
   console.error(err);
   try {
     db.prepare(
@@ -538,6 +540,7 @@ app.use((err, req, res, next) => {
       now(),
     );
   } catch {}
+  if (known) return answer();
   res
     .status(500)
     .json({

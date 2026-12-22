@@ -1347,7 +1347,7 @@ async function dashboard() {
       )
       .join(
         "",
-      )}</div><div class="dashboard-grid">${seesMoney ? `<section class="card"><div class="card-head"><div><h3>${tr("Cash flow")}</h3><span class="muted">${tr("Income vs expenses")}</span></div><span class="badge">${tr("Last 12 months")}</span></div>${cashChart(x.cashflow)}</section>` : ""}<section class="card"><div class="card-head"><h3>${tr("Priority tasks")}</h3>${may("read", "tasks") ? `<button class="btn secondary" onclick="openModule('tasks')">${tr("View all")}</button>` : ""}</div>${x.tasks.length ? x.tasks.map((tk) => `<div class="task-row"><i class="priority ${escapeHtml(tk.priority)}"></i><div style="flex:1"><b>${escapeHtml(tk.title)}</b><small class="muted" style="display:block">${tr("Due")} ${date(tk.due_date)}</small></div><span class="badge ${escapeHtml(tk.status)}">${title(tk.status)}</span></div>`).join("") : `<div class="empty">${tr("No open tasks")}</div>`}</section>${seesMoney ? `</div><div class="dashboard-grid"><section class="card"><div class="card-head"><h3>${tr("Sales pipeline")}</h3>${may("read", "deals") ? `<button class="btn secondary" onclick="openModule('deals')">${tr("Open pipeline")}</button>` : ""}</div>${x.pipeline.map((p) => `<div class="activity-row"><div style="flex:1"><b>${title(p.stage)}</b><div class="progress"><i style="width:${Math.min(100, p.count * 20)}%"></i></div></div><span>${p.count} · ${money(p.value)}</span></div>`).join("")}</section>` : ""}<section class="card"><div class="card-head"><h3>${tr("Notification center")}</h3><button class="btn secondary" onclick="openModule('notifications')">${tr("View all")}</button></div>${x.notifications.length ? x.notifications.map((n) => `<div class="activity-row"><span>◦</span><div><b>${escapeHtml(n.title)}</b><small class="muted" style="display:block">${escapeHtml(n.message || "")}</small></div></div>`).join("") : `<div class="empty">${tr("You are all caught up")}</div>`}</section></div>`;
+      )}</div><div class="dashboard-grid">${seesMoney ? `<section class="card"><div class="card-head"><div><h3>${tr("Cash flow")}</h3><span class="muted">${tr("Income vs expenses")}</span></div><span class="badge">${tr("Last 12 months")}</span></div>${cashChart(x.cashflow)}</section>` : ""}${may("read", "tasks") ? `<section class="card"><div class="card-head"><h3>${tr("Priority tasks")}</h3><button class="btn secondary" onclick="openModule('tasks')">${tr("View all")}</button></div>${x.tasks.length ? x.tasks.map((tk) => `<div class="task-row"><i class="priority ${escapeHtml(tk.priority)}"></i><div style="flex:1"><b>${escapeHtml(tk.title)}</b><small class="muted" style="display:block">${tr("Due")} ${date(tk.due_date)}</small></div><span class="badge ${escapeHtml(tk.status)}">${title(tk.status)}</span></div>`).join("") : `<div class="empty">${tr("No open tasks")}</div>`}</section>` : ""}${seesMoney ? `</div><div class="dashboard-grid"><section class="card"><div class="card-head"><h3>${tr("Sales pipeline")}</h3>${may("read", "deals") ? `<button class="btn secondary" onclick="openModule('deals')">${tr("Open pipeline")}</button>` : ""}</div>${x.pipeline.map((p) => `<div class="activity-row"><div style="flex:1"><b>${title(p.stage)}</b><div class="progress"><i style="width:${Math.min(100, p.count * 20)}%"></i></div></div><span>${p.count} · ${money(p.value)}</span></div>`).join("")}</section>` : ""}<section class="card"><div class="card-head"><h3>${tr("Notification center")}</h3><button class="btn secondary" onclick="openModule('notifications')">${tr("View all")}</button></div>${x.notifications.length ? x.notifications.map((n) => `<div class="activity-row"><span>◦</span><div><b>${escapeHtml(n.title)}</b><small class="muted" style="display:block">${escapeHtml(n.message || "")}</small></div></div>`).join("") : `<div class="empty">${tr("You are all caught up")}</div>`}</section></div>`;
   } catch (e) {
     el.innerHTML = errorView(e);
   }
@@ -1682,7 +1682,7 @@ async function backupsView() {
   const el = $("#content");
   try {
     const rows = await api("/backups");
-    el.innerHTML = `${pageHead(title("Backups"), tr(rows[0]?.status === "skipped" ? rows[0].error : "Runs automatically once every 24 hours; the last 30 are kept. Create one on demand or retrieve a checksum-verified point-in-time copy below."), `<button class="btn" onclick="createBackup()">＋ ${tr("New backup")}</button>`)}<div class="card">${rows.map((b) => `<div class="activity-row"><div style="flex:1"><b>${escapeHtml(b.filename)}</b><small class="muted" style="display:block">${date(b.created_at)} · ${Math.round((b.size || 0) / 1024)} KB · ${escapeHtml((b.checksum || "").slice(0, 12))}</small></div><span class="badge ${escapeHtml(b.status)}">${title(b.status)}</span>${b.status === "completed" && user.permissions.includes("*") ? `<button class="btn secondary" onclick="downloadProtected('/backups/${b.id}/download','${escapeJs(b.filename)}')">${tr("Download")}</button>` : ""}</div>`).join("") || `<div class="empty">${tr("No backups yet")}</div>`}</div>`;
+    el.innerHTML = `${pageHead(title("Backups"), tr(rows[0]?.status === "skipped" ? "This site does not make its own backups. Check in Supabase that automatic backups are included in the plan." : "Runs automatically once every 24 hours; the last 30 are kept. Create one on demand or retrieve a checksum-verified point-in-time copy below."), `<button class="btn" onclick="createBackup()">＋ ${tr("New backup")}</button>`)}<div class="card">${rows.map((b) => `<div class="activity-row"><div style="flex:1"><b>${escapeHtml(b.filename)}</b><small class="muted" style="display:block">${date(b.created_at)} · ${Math.round((b.size || 0) / 1024)} KB · ${escapeHtml((b.checksum || "").slice(0, 12))}</small></div><span class="badge ${escapeHtml(b.status)}">${title(b.status)}</span>${b.status === "completed" && user.permissions.includes("*") ? `<button class="btn secondary" onclick="downloadProtected('/backups/${b.id}/download','${escapeJs(b.filename)}')">${tr("Download")}</button>` : ""}</div>`).join("") || `<div class="empty">${tr("No backups yet")}</div>`}</div>`;
   } catch (e) {
     el.innerHTML = errorView(e);
   }
@@ -2588,7 +2588,10 @@ function openCreate() {
 function openEdit(id) {
   openForm((cache[current] || []).find((x) => x.id === id));
 }
+let formOpening = false;
 async function openForm(record) {
+  // A second click while the VAT rate loads would lay an empty form over the working one.
+  if (formOpening) return;
   const m = modules[current],
     fields = m.fields || [];
   // A new invoice, quote or transaction starts with today's date and the VAT rate from the business settings.
@@ -2596,11 +2599,15 @@ async function openForm(record) {
   if (!record && fields.includes("vat_rate")) {
     const today = new Date().toLocaleDateString("sv-SE");
     Object.assign(defaults, { issue_date: today, date: today });
+    formOpening = true;
     try {
       defaults.vat_rate = (await api("/vat-rate")).vat_rate;
     } catch (e) {
       return toast(e.message);
+    } finally {
+      formOpening = false;
     }
+    if (modules[current] !== m) return;
   }
   document.body.insertAdjacentHTML(
     "beforeend",

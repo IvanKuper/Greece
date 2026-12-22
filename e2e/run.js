@@ -1,5 +1,5 @@
 // Names of the workspace page (public/crm.js), used inside page.evaluate.
-/* global token:writable, current:writable, openModule, openCreate, inputField */
+/* global token:writable, current:writable, openModule, openForm, inputField */
 const puppeteer = require("puppeteer-core");
 const { AxePuppeteer } = require("@axe-core/puppeteer");
 const assert = require("node:assert/strict");
@@ -232,8 +232,10 @@ const clickSubmit = (page) =>
     assert.notEqual(await crmPage.evaluate(() => localStorage.accessToken), "expired");
     console.log("✓ An expired sign-in is renewed");
 
-    await crmPage.evaluate(() => openCreate());
+    // A double click opens one form, not an empty second one on top.
+    await crmPage.evaluate(() => Promise.all([openForm(null), openForm(null)]));
     await crmPage.waitForSelector('#recordForm [name="subtotal"]');
+    assert.equal((await crmPage.$$("#recordForm")).length, 1);
     await crmPage.type('#recordForm [name="subtotal"]', "1234.5");
     const amounts = await crmPage.evaluate(() => {
       const f = document.querySelector("#recordForm").elements;
