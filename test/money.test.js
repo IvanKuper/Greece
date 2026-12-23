@@ -49,9 +49,9 @@ test("the VAT rate for new documents is open to the people who write them", asyn
 
 test("an invoice without a due date is never overdue; a late one is, and says if no reminder went out", async () => {
   const { checkOverdueInvoices } = require("../src/business-os");
-  await invoice({ number: "NO-DUE", due_date: "", status: "sent", total: 1 });
-  await invoice({ number: "LATE", due_date: "2026-01-01", status: "sent", total: 1 });
-  await invoice({ number: "LATE-DRAFT", due_date: "2026-01-01", status: "draft", total: 1 });
+  await invoice({ number: "NO-DUE", due_date: "", status: "sent", subtotal: 1, vat_rate: 0, total: 1 });
+  await invoice({ number: "LATE", due_date: "2026-01-01", status: "sent", subtotal: 1, vat_rate: 0, total: 1 });
+  await invoice({ number: "LATE-DRAFT", due_date: "2026-01-01", status: "draft", subtotal: 1, vat_rate: 0, total: 1 });
   // Saved by the old version, before blank dates became empty values.
   await db.prepare("INSERT INTO invoices(id,number,issue_date,due_date,status,created_at,updated_at) VALUES('old','OLD-BLANK','2026-01-01','','sent','x','x')").run();
   await checkOverdueInvoices();
@@ -137,7 +137,7 @@ test("payslips, invoices and quotes with Hebrew names download and carry a Hebre
   await db.prepare("INSERT INTO customers(id,company_name,created_at,updated_at) VALUES('he','חברת הניקיון בע\"מ',?,?)").run(ts, ts);
   await db.prepare("INSERT INTO employees(id,employee_number,full_name,created_at,updated_at) VALUES('he','HE','דנה כהן',?,?)").run(ts, ts);
   await db.prepare("INSERT INTO payroll(id,employee_id,month,created_at,updated_at) VALUES('he','he','2026-12',?,?)").run(ts, ts);
-  const inv = (await invoice({ number: "חש-1", customer_id: "he", total: 1 })).body,
+  const inv = (await invoice({ number: "חש-1", customer_id: "he", subtotal: 1, vat_rate: 0, total: 1 })).body,
     q = await (await call("accountant", "POST", "/quotes", { number: "הצ-1", title: "ניקיון", customer_id: "he" })).json();
   await db.prepare("UPDATE customers SET portal_token='portal-he' WHERE id='he'").run();
   for (const [role, url] of [
@@ -161,11 +161,11 @@ test("a rejected quote that is corrected and emailed again can be signed", async
   const mailer = require("../src/mailer"),
     real = mailer.sendQuoteEmail;
   await db.prepare("INSERT INTO customers(id,company_name,email,created_at,updated_at) VALUES('again','Again','again@example.com','x','x')").run();
-  const q = await (await call("accountant", "POST", "/quotes", { number: "Q-AGAIN", title: "x", total: 5000, customer_id: "again" })).json(),
+  const q = await (await call("accountant", "POST", "/quotes", { number: "Q-AGAIN", title: "x", subtotal: 5000, vat_rate: 0, total: 5000, customer_id: "again" })).json(),
     url = `/public/quotes/${q.public_token}`,
     version = async () => (await (await s.send("GET", url)).json()).quote.version;
   assert.equal((await s.send("POST", url + "/reject", { version: await version() })).status, 200);
-  await call("accountant", "PATCH", `/quotes/${q.id}`, { total: 4500 });
+  await call("accountant", "PATCH", `/quotes/${q.id}`, { subtotal: 4500, vat_rate: 0, total: 4500 });
   mailer.sendQuoteEmail = async () => ({ sent: true });
   try {
     assert.equal((await call("accountant", "POST", `/quotes/${q.id}/email`)).status, 200);
@@ -173,7 +173,7 @@ test("a rejected quote that is corrected and emailed again can be signed", async
     assert.equal((await s.send("POST", url + "/accept", { signed_name: "Customer", version: await version() })).status, 200);
     await call("accountant", "POST", `/quotes/${q.id}/email`);
     assert.equal((await db.prepare("SELECT status FROM quotes WHERE id=?").get(q.id)).status, "accepted");
-    const late = await (await call("accountant", "POST", "/quotes", { number: "Q-LATE", title: "x", total: 1, customer_id: "again", status: "expired", valid_until: "2020-01-01" })).json();
+    const late = await (await call("accountant", "POST", "/quotes", { number: "Q-LATE", title: "x", subtotal: 1, vat_rate: 0, total: 1, customer_id: "again", status: "expired", valid_until: "2020-01-01" })).json();
     assert.equal((await call("accountant", "POST", `/quotes/${late.id}/email`)).status, 400, "nobody can sign it, so it is not sent");
     assert.equal((await db.prepare("SELECT status FROM quotes WHERE id=?").get(late.id)).status, "expired");
   } finally {
@@ -182,9 +182,51 @@ test("a rejected quote that is corrected and emailed again can be signed", async
 });
 
 test("an invoice made from a quote after midnight carries the date in Israel", async (t) => {
-  const q = await (await call("accountant", "POST", "/quotes", { number: "Q-NIGHT", title: "x", total: 1 })).json();
+  const q = await (await call("accountant", "POST", "/quotes", { number: "Q-NIGHT", title: "x", subtotal: 1, vat_rate: 0, total: 1 })).json();
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-31T23:00:00Z") });
   const { token } = await (await s.send("POST", "/auth/login", { email: s.users.accountant.email, password: require("./support").PASSWORD })).json();
   const r = await s.send("POST", `/quotes/${q.id}/convert`, { number: "INV-NIGHT" }, token);
   assert.equal((await r.json()).issue_date, "2027-01-01");
+});
+
+test("amounts that do not add up are refused, and an old odd record still takes a note and a payment", async () => {
+  const ok = { subtotal: 1000, vat_rate: 18, vat_amount: 180, total: 1180 },
+    odd = { subtotal: 1000, vat_rate: 18, vat_amount: 170, total: 1300 };
+  let n = 0;
+  for (const table of ["invoices", "quotes"]) {
+    const make = (amounts) => call("accountant", "POST", `/${table}`, { number: `ADD-${++n}`, title: "x", issue_date: "2026-12-01", ...amounts }),
+      row = (id) => db.prepare(`SELECT subtotal,vat_rate,vat_amount,total,notes,status FROM ${table} WHERE id=?`).get(id);
+    for (const bad of [{ total: 5000 }, { subtotal: 1000 }, { ...ok, total: 1181 }, { ...ok, vat_amount: 170, total: 1170 }, { ...ok, vat_rate: 0 }, { ...ok, total: "abc" }, { ...ok, subtotal: -1000 }])
+      assert.equal((await make(bad)).status, 400, `${table} ${JSON.stringify(bad)}`);
+    // Nothing yet, a credit, no VAT, and one agora of rounding.
+    for (const good of [{}, { subtotal: -100, vat_rate: 18, vat_amount: -18, total: -118 }, { subtotal: 100, vat_rate: 0, vat_amount: 0, total: 100 }, { subtotal: 2350.25, vat_rate: 18, vat_amount: 423.04, total: 2773.29 }])
+      assert.equal((await make(good)).status, 201, `${table} ${JSON.stringify(good)}`);
+
+    const { id } = await (await make(ok)).json(),
+      patch = async (body) => (await call("accountant", "PATCH", `/${table}/${id}`, body)).status;
+    for (const bad of [{ subtotal: 2000 }, { total: 1 }, { vat_rate: 0 }, { vat_amount: 0, notes: "x" }, { total: "" }]) assert.equal(await patch(bad), 400, `${table} ${JSON.stringify(bad)}`);
+    assert.equal((await row(id)).total, 1180);
+    assert.equal(await patch({ subtotal: 2000, vat_amount: 360, total: 2360 }), 200);
+
+    await db.prepare(`UPDATE ${table} SET subtotal=?,vat_rate=?,vat_amount=?,total=? WHERE id=?`).run(...Object.values(odd), id);
+    const done = table === "invoices" ? "paid" : "rejected";
+    assert.equal(await patch({ notes: "Called the customer" }), 200);
+    // A screen from before the release sends every field back.
+    assert.equal(await patch({ ...odd, status: done }), 200);
+    assert.deepEqual({ ...(await row(id)) }, { ...odd, notes: "Called the customer", status: done });
+    assert.equal(await patch({ total: 1200 }), 400);
+    assert.equal(await patch(ok), 200);
+  }
+});
+
+test("every amount the screens can produce is accepted", () => {
+  const { wrongAmounts } = require("../src/api");
+  for (const rate of [0, 17, 17.5, 18])
+    for (let agorot = 1; agorot < 400000; agorot += 7) {
+      const vat = Math.round((agorot * rate) / 100),
+        subtotal = agorot / 100,
+        oldVat = Math.round(subtotal * (rate / 100) * 100) / 100;
+      assert.ok(!wrongAmounts({ subtotal, vat_rate: rate, vat_amount: Number((vat / 100).toFixed(2)), total: Number(((agorot + vat) / 100).toFixed(2)) }), `${subtotal} at ${rate}`);
+      assert.ok(!wrongAmounts({ subtotal, vat_rate: rate, vat_amount: Number(oldVat.toFixed(2)), total: Number((subtotal + oldVat).toFixed(2)) }), `old screen: ${subtotal} at ${rate}`);
+    }
 });

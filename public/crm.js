@@ -728,6 +728,7 @@ const PHRASE_HE = {
   "Unknown access role": "הרשאת גישה לא מוכרת",
   "VAT must be a number between 0 and 100": "המע\"מ צריך להיות מספר בין 0 ל-100",
   "This quote has expired. Extend its valid-until date before sending it.": "תוקף ההצעה פג. צריך להאריך את התאריך לפני השליחה.",
+  "The amounts do not add up: the total has to be the amount before VAT plus VAT at the given rate.": "הסכומים לא מתחברים: סך הכול צריך להיות הסכום לפני מע\"מ ועוד המע\"מ לפי האחוז.",
   "A signed quote can no longer be changed. Create a new quote instead.": "אי אפשר לשנות הצעת מחיר חתומה. צריך ליצור הצעה חדשה.",
   "Download failed": "ההורדה נכשלה",
   "Export failed": "הייצוא נכשל",
@@ -2510,7 +2511,7 @@ function rowActions(r, m) {
         : current === "invoices"
         ? `<button class="btn secondary" onclick="downloadProtected('/invoices/${r.id}/pdf','${escapeJs(r.number)}.pdf')">${tr("PDF")}</button> <button class="btn secondary" onclick="emailInvoice('${r.id}')" ${may("update") ? "" : "hidden"}>${tr("Email")}</button> `
         : current === "quotes"
-        ? `<button class="btn secondary" onclick="downloadProtected('/quotes/${r.id}/pdf','${escapeJs(r.number)}.pdf')">${tr("PDF")}</button> <button class="btn secondary" onclick="emailQuote('${r.id}')" ${may("update") ? "" : "hidden"}>${tr("Email")}</button> <button class="btn secondary" onclick="copyQuoteLink('${escapeJs(r.public_token)}')">${tr("Copy link")}</button> ${r.status === "accepted" && may("create") ? `<button class="btn" onclick="convertQuoteToInvoice('${r.id}')">${tr("Convert to invoice")}</button> ` : ""}`
+        ? `<button class="btn secondary" onclick="downloadProtected('/quotes/${r.id}/pdf','${escapeJs(r.number)}.pdf')">${tr("PDF")}</button> <button class="btn secondary" onclick="emailQuote('${r.id}')" ${may("update") ? "" : "hidden"}>${tr("Email")}</button> ${may("update") ? `<button class="btn secondary" onclick="copyQuoteLink('${escapeJs(r.public_token)}')">${tr("Copy link")}</button> ` : ""}${r.status === "accepted" && may("create") ? `<button class="btn" onclick="convertQuoteToInvoice('${r.id}')">${tr("Convert to invoice")}</button> ` : ""}`
         : current === "payroll"
           ? `<button class="btn secondary" onclick="downloadProtected('/payroll/${r.id}/pdf','payslip-${escapeJs(r.month)}.pdf')">${tr("PDF")}</button> `
           : current === "service_requests" && may("create", "work_orders") && r.status !== "closed" && !r.resolved_at
