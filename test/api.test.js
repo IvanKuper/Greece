@@ -176,7 +176,7 @@ test("serves a sitemap with lastmod and priority for every page", async () => {
   const r = await fetch(base + "/sitemap.xml"),
     xml = await r.text();
   assert.equal(r.status, 200);
-  assert.equal((xml.match(/<url>/g) || []).length, 6);
+  assert.equal((xml.match(/<url>/g) || []).length, 5);
   assert.match(xml, /<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
   assert.match(xml, /<priority>1\.0<\/priority>/);
 });
@@ -419,12 +419,31 @@ test("pages carry a Hebrew title in the HTML and unknown paths are real 404s", a
   assert.equal(api.status, 404);
   assert.match(api.headers.get("content-type"), /json/);
 });
+test("nothing the public site serves carries an example licence, certificate, counter or recommendation", async () => {
+  const { findClaims } = require("./example-claims");
+  const files = new Set(["/", "/about", "/process", "/contact", "/accessibility", "/no-such-page", "/manifest.json", "/sitemap.xml", "/sw.js", "/offline.html"]);
+  const found = [];
+  for (const file of files) {
+    const body = await (await fetch(base + file)).text();
+    for (const [, src] of body.matchAll(/(?:src|href)="(\/[^"]+\.(?:js|css)[^"]*)"/g)) files.add(src);
+    for (const text of findClaims(body)) found.push(`${file}: ${text}`);
+  }
+  assert.ok([...files].some((f) => f.startsWith("/assets/") && f.endsWith(".js")), "the compiled site was read");
+  assert.deepEqual(found, []);
+  // The page that held nothing else is gone; its old address in search results leads home.
+  const old = await fetch(base + "/certifications", { redirect: "manual" });
+  assert.deepEqual([old.status, old.headers.get("location")], [301, "/"]);
+  assert.doesNotMatch(await (await fetch(base + "/sitemap.xml")).text(), /certifications/);
+  // A browser that kept the previous compiled file must not find it here again.
+  assert.equal((await fetch(base + "/assets/index-B83c03c98.js")).status, 404);
+});
 test("the accessibility statement is a real Hebrew page listed in the sitemap", async () => {
   const r = await fetch(base + "/accessibility");
   assert.equal(r.status, 200);
   const html = await r.text();
   assert.match(html, /<title>הצהרת נגישות \| Greece<\/title>/);
   assert.match(html, /name="description"/);
+  assert.doesNotMatch(html, /נשאר מימין לשמאל/, "English and Russian pages read left to right");
   assert.match(html, /tel:\+972508816116/);
   assert.match(html, /mailto:greece\.maintenance\.servicese\.ltd@gmail\.com/);
   assert.match(html, /https:\/\/wa\.me\/972508816116\?text=/);

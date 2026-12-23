@@ -1,4 +1,4 @@
-const CACHE = "greece-pwa-v3";
+const CACHE = "greece-pwa-v4";
 const OFFLINE_URL = "/offline.html";
 const PRECACHE = ["/", "/offline.html", "/manifest.json"];
 

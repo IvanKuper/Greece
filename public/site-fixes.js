@@ -376,10 +376,11 @@
   function applyBusinessDetails() {
     const mail = `mailto:${business.email}`,
       // The phone field can hold two numbers ("050-... / 052-..."): dial the first one.
-      phone = `tel:${business.phone.split("/")[0].replace(/[^+\d]/g, "")}`;
+      phone = `tel:${String(business.phone || "").split("/")[0].replace(/[^+\d]/g, "")}`;
     for (const a of document.querySelectorAll('a[href^="mailto:"]'))
-      if (a.getAttribute("href") !== mail) a.href = mail;
+      if (business.email && a.getAttribute("href") !== mail) a.href = mail;
     for (const a of document.querySelectorAll('a[href^="tel:"]')) {
+      if (!business.phone) break;
       if (a.getAttribute("href") !== phone) a.href = phone;
       const numberText = a.querySelector('span[dir="ltr"]');
       if (numberText && numberText.textContent !== business.phone)
@@ -387,7 +388,7 @@
     }
     let panel = document.querySelector("[data-business-info]");
     const footer = document.querySelector("footer");
-    if (footer && !panel) {
+    if (footer && !panel && Object.values(business).some(Boolean)) {
       panel = document.createElement("section");
       panel.dataset.businessInfo = "true";
       panel.className = "business-info";
@@ -397,8 +398,18 @@
     // Hours are kept in Hebrew day letters ("א׳-ה׳ 08:00-18:00"); the other languages get day names.
     const days = [null, "Sun Mon Tue Wed Thu Fri Sat", "Вс Пн Вт Ср Чт Пт Сб"][langIndex()]?.split(" "),
       hours = days ? String(business.hours || "").replace(/([אבגדהוש])['׳]/g, (_, d) => days["אבגדהוש".indexOf(d)]) : business.hours;
-    const html = `<div><strong>${safe(business.company_name)}</strong><span>${say("companyNumber")} ${safe(business.company_number)}</span></div><a href="${safe(phone)}">${safe(business.phone)}</a><a href="${safe(mail)}">${safe(business.email)}</a><span>${safe(business.address)}</span><span>${safe(hours)}</span>`;
+    // A detail left empty in the settings is left out, not shown as an empty line or a dead link.
+    const name = business.company_name && `<strong>${safe(business.company_name)}</strong>`,
+      number = business.company_number && `<span>${say("companyNumber")} ${safe(business.company_number)}</span>`;
+    const html = [
+      (name || number) && `<div>${name || ""}${number || ""}</div>`,
+      business.phone && `<a href="${safe(phone)}">${safe(business.phone)}</a>`,
+      business.email && `<a href="${safe(mail)}">${safe(business.email)}</a>`,
+      business.address && `<span>${safe(business.address)}</span>`,
+      hours && `<span>${safe(hours)}</span>`,
+    ].filter(Boolean).join("");
     if (panel && panel.innerHTML !== html) panel.innerHTML = html;
+    if (!business.company_name) return;
     const data = JSON.stringify({
         "@context": "https://schema.org",
         "@type": "LocalBusiness",
@@ -441,7 +452,6 @@
       "/": "Greece | כוח אדם והחזקה",
       "/about": "אודות | Greece",
       "/process": "תהליך העבודה | Greece",
-      "/certifications": "תעודות והסמכות | Greece",
       "/applications": "קריירה | Greece",
       "/contact": "צור קשר | Greece",
     };
@@ -449,7 +459,6 @@
       "/": ["GREECE | Staffing & Maintenance", "GREECE | Персонал и обслуживание"],
       "/about": ["About GREECE | Staffing & Maintenance", "О GREECE | Персонал и обслуживание"],
       "/process": ["Our Work Process | GREECE", "Наш рабочий процесс | GREECE"],
-      "/certifications": ["Certifications & Standards | GREECE", "Сертификаты и стандарты | GREECE"],
       "/contact": ["Contact | GREECE", "Контакты | GREECE"],
     };
     const pageTitle = titles[location.pathname]?.[langIndex() - 1] || titleMap[location.pathname] || "Greece";
