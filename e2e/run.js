@@ -1,5 +1,5 @@
 // Names of the workspace page (public/crm.js), used inside page.evaluate.
-/* global token:writable, current:writable, cache, openModule, openForm, openEdit, inputField */
+/* global token:writable, current:writable, mailStatus:writable, cache, openModule, openForm, openEdit, inputField */
 const puppeteer = require("puppeteer-core");
 const { AxePuppeteer } = require("@axe-core/puppeteer");
 const assert = require("node:assert/strict");
@@ -222,6 +222,35 @@ const clickSubmit = (page) =>
       "CRM has critical accessibility violations",
     );
     console.log("✓ CRM login and authenticated dashboard");
+
+    // The mail check can take 15 seconds when the mail host does not answer: the dashboard must not wait for it.
+    const mailChecks = [];
+    await crmPage.setRequestInterception(true);
+    const holdMailCheck = (request) =>
+      request.url().endsWith("/system/email-status") ? mailChecks.push(request) : request.continue();
+    crmPage.on("request", holdMailCheck);
+    const answerMailCheck = (body) =>
+      mailChecks.shift().respond({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    const mailWarning = () => crmPage.$eval("#content", (c) => c.textContent.includes("Email delivery requires configuration"));
+    await crmPage.evaluate(() => { mailStatus = null; openModule("dashboard"); });
+    await crmPage.waitForSelector("#content .kpi", { timeout: 5000 });
+    assert.equal(await mailWarning(), false, "no warning before the answer");
+    await crmPage.evaluate(() => openModule("invoices"));
+    await crmPage.waitForSelector("#content table");
+    await crmPage.evaluate(() => openModule("dashboard"));
+    await crmPage.waitForSelector("#content .kpi", { timeout: 5000 });
+    assert.equal(mailChecks.length, 1, "one check at a time");
+    await answerMailCheck({ configured: true, connected: false, recipient: "owner@example.com", error: "Connection timeout" });
+    await crmPage.waitForFunction(() => document.querySelector("#mailStatus").textContent.includes("owner@example.com"), { timeout: 5000 });
+    // Coming back shows the last known answer at once, and a working mail service clears it.
+    await crmPage.evaluate(() => openModule("dashboard"));
+    await crmPage.waitForSelector("#content .kpi", { timeout: 5000 });
+    assert.equal(await mailWarning(), true, "the last known warning is there at once");
+    await answerMailCheck({ configured: true, connected: true, recipient: "owner@example.com" });
+    await crmPage.waitForFunction(() => !document.querySelector("#mailStatus").textContent, { timeout: 5000 });
+    crmPage.off("request", holdMailCheck);
+    await crmPage.setRequestInterception(false);
+    console.log("✓ The dashboard does not wait for the mail check");
 
     // After 15 minutes the token is no longer accepted: the next call renews it and the screen still loads.
     await crmPage.evaluate(() => {

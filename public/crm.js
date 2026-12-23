@@ -1311,15 +1311,31 @@ async function render() {
   if (modules[current].special) return specialView(modules[current].special);
   return tableView();
 }
+// The last known mail status, and the check that is running now.
+let mailStatus, mailCheck;
+const mailWarning = () =>
+  !mailStatus || mailStatus.connected
+    ? ""
+    : `<div class="card" style="border-color:var(--yellow);margin-bottom:16px"><b>⚠ ${tr("Email delivery requires configuration")}</b><p class="muted" style="margin:7px 0 0">${tr("Contact forms are saved in CRM, but SMTP must be connected before messages can reach")} ${escapeHtml(mailStatus.recipient)}.</p></div>`;
+// A mail host that does not answer holds this check for 15 seconds, so the dashboard shows first and the warning joins it.
+function checkMail() {
+  const show = (html) => {
+    const el = $("#mailStatus");
+    if (el) el.innerHTML = html;
+  };
+  mailCheck ??= api("/system/email-status")
+    .then((status) => {
+      mailStatus = status;
+      show(mailWarning());
+    })
+    .catch((e) => show(errorView(e)))
+    .finally(() => (mailCheck = null));
+}
 async function dashboard() {
   const el = $("#content");
   el.innerHTML = skeletonDashboard();
   try {
-    const [x, emailStatus] = await Promise.all([
-        api("/dashboard"),
-        // Only settings managers may read the mail status; for everyone else the screen still loads.
-        can("settings.read") ? api("/system/email-status") : { connected: true },
-      ]),
+    const x = await api("/dashboard"),
       k = x.kpis,
       seesMoney = k.revenue !== undefined,
       isMorning = new Date().getHours() < 12,
@@ -1328,7 +1344,7 @@ async function dashboard() {
         lang === "he"
           ? `${isMorning ? "בוקר טוב" : "צהריים טובים"}, ${escapeHtml(firstName)}`
           : `Good ${isMorning ? "morning" : "afternoon"}, ${escapeHtml(firstName)}`;
-    el.innerHTML = `<div class="page-head"><div><span class="eyebrow">${tr("Executive overview")}</span><h1>${greeting}</h1><p class="muted">${tr("Here is what is happening across your business today.")}</p></div>${may("create", "tasks") ? `<button class="btn" onclick="openModule('tasks');setTimeout(openCreate,20)">＋ ${tr("New task")}</button>` : ""}</div>${emailStatus.connected ? "" : `<div class="card" style="border-color:var(--yellow);margin-bottom:16px"><b>⚠ ${tr("Email delivery requires configuration")}</b><p class="muted" style="margin:7px 0 0">${tr("Contact forms are saved in CRM, but SMTP must be connected before messages can reach")} ${escapeHtml(emailStatus.recipient)}.</p></div>`}${!user.twoFactorEnabled && ["administrator", "super_admin"].includes(user.role) ? `<div class="card" style="border-color:var(--yellow);margin-bottom:16px"><b>⚠ ${tr("Two-factor authentication is not enabled")}</b><p class="muted" style="margin:7px 0 0">${tr("Your account has administrator access.")} <button class="btn secondary" style="padding:4px 12px;margin-inline-start:6px" onclick="openModule('security');setTimeout(setup2FA,20)">${tr("Enable 2FA now")}</button></p></div>` : ""}<div class="kpis">${[
+    el.innerHTML = `<div class="page-head"><div><span class="eyebrow">${tr("Executive overview")}</span><h1>${greeting}</h1><p class="muted">${tr("Here is what is happening across your business today.")}</p></div>${may("create", "tasks") ? `<button class="btn" onclick="openModule('tasks');setTimeout(openCreate,20)">＋ ${tr("New task")}</button>` : ""}</div>${can("settings.read") ? `<div id="mailStatus" role="status">${mailWarning()}</div>` : ""}${!user.twoFactorEnabled && ["administrator", "super_admin"].includes(user.role) ? `<div class="card" style="border-color:var(--yellow);margin-bottom:16px"><b>⚠ ${tr("Two-factor authentication is not enabled")}</b><p class="muted" style="margin:7px 0 0">${tr("Your account has administrator access.")} <button class="btn secondary" style="padding:4px 12px;margin-inline-start:6px" onclick="openModule('security');setTimeout(setup2FA,20)">${tr("Enable 2FA now")}</button></p></div>` : ""}<div class="kpis">${[
       // The server leaves company money out for roles that do not work with it.
       ...(seesMoney
         ? [
@@ -1350,6 +1366,8 @@ async function dashboard() {
       .join(
         "",
       )}</div><div class="dashboard-grid">${seesMoney ? `<section class="card"><div class="card-head"><div><h3>${tr("Cash flow")}</h3><span class="muted">${tr("Income vs expenses")}</span></div><span class="badge">${tr("Last 12 months")}</span></div>${cashChart(x.cashflow)}</section>` : ""}${may("read", "tasks") ? `<section class="card"><div class="card-head"><h3>${tr("Priority tasks")}</h3><button class="btn secondary" onclick="openModule('tasks')">${tr("View all")}</button></div>${x.tasks.length ? x.tasks.map((tk) => `<div class="task-row"><i class="priority ${escapeHtml(tk.priority)}"></i><div style="flex:1"><b>${escapeHtml(tk.title)}</b><small class="muted" style="display:block">${tr("Due")} ${date(tk.due_date)}</small></div><span class="badge ${escapeHtml(tk.status)}">${title(tk.status)}</span></div>`).join("") : `<div class="empty">${tr("No open tasks")}</div>`}</section>` : ""}${seesMoney ? `</div><div class="dashboard-grid"><section class="card"><div class="card-head"><h3>${tr("Sales pipeline")}</h3>${may("read", "deals") ? `<button class="btn secondary" onclick="openModule('deals')">${tr("Open pipeline")}</button>` : ""}</div>${x.pipeline.map((p) => `<div class="activity-row"><div style="flex:1"><b>${title(p.stage)}</b><div class="progress"><i style="width:${Math.min(100, p.count * 20)}%"></i></div></div><span>${p.count} · ${money(p.value)}</span></div>`).join("")}</section>` : ""}<section class="card"><div class="card-head"><h3>${tr("Notification center")}</h3><button class="btn secondary" onclick="openModule('notifications')">${tr("View all")}</button></div>${x.notifications.length ? x.notifications.map((n) => `<div class="activity-row"><span>◦</span><div><b>${escapeHtml(n.title)}</b><small class="muted" style="display:block">${escapeHtml(n.message || "")}</small></div></div>`).join("") : `<div class="empty">${tr("You are all caught up")}</div>`}</section></div>`;
+    // Only settings managers may read the mail status.
+    if (can("settings.read")) checkMail();
   } catch (e) {
     el.innerHTML = errorView(e);
   }
