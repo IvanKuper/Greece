@@ -82,7 +82,6 @@ const publicFormLimiter = rateLimit({
 // Anonymous endpoints that trigger outgoing email: one small bucket each.
 const mailLimiter = () => rateLimit({ windowMs: 10 * 60000, limit: 8, standardHeaders: "draft-8", legacyHeaders: false });
 app.use("/api/v1/auth/password/forgot", mailLimiter());
-app.use(/^\/api\/apps\/[^/]+\/integration-endpoints\/Core\/SendEmail$/, mailLimiter());
 const isHoneypotFilled = (req) => Boolean(String(req.body.website || "").trim());
 app.use("/api", limiter);
 app.use((req, res, next) => {
@@ -310,6 +309,7 @@ app.post(`/api/apps/${BID}/entities/:entity`, (req, res) => {
 });
 app.post(
   `/api/apps/${BID}/integration-endpoints/Core/SendEmail`,
+  mailLimiter(),
   async (req, res) => {
     try {
       const result = await mailer.sendRaw({

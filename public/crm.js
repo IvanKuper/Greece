@@ -50,7 +50,7 @@ const PERMISSION = {
 };
 const can = (permission) =>
   (user?.permissions || []).some(
-    (p) => p === "*" || p === permission || (p.endsWith(".*") && permission.startsWith(p.slice(0, -1))),
+    (p) => p === "*" || p === permission || (p.endsWith(".*") && permission.startsWith(p.slice(0, -1))) || (p === "*.read" && permission.endsWith(".read")),
   );
 const may = (action, module = current) =>
   module === "reports" ? can("reports.finance") : !PERMISSION[module] || can(`${PERMISSION[module]}.${action}`);
@@ -727,6 +727,7 @@ const PHRASE_HE = {
   "No results": "אין תוצאות",
   "Unknown access role": "הרשאת גישה לא מוכרת",
   "VAT must be a number between 0 and 100": "המע\"מ צריך להיות מספר בין 0 ל-100",
+  "This quote has expired. Extend its valid-until date before sending it.": "תוקף ההצעה פג. צריך להאריך את התאריך לפני השליחה.",
   "A signed quote can no longer be changed. Create a new quote instead.": "אי אפשר לשנות הצעת מחיר חתומה. צריך ליצור הצעה חדשה.",
   "Download failed": "ההורדה נכשלה",
   "Export failed": "הייצוא נכשל",
@@ -2614,10 +2615,8 @@ async function openForm(record) {
     `<div class="modal-backdrop" id="modal"><form class="modal" id="recordForm"><div class="card-head"><div><span class="eyebrow">${record ? tr("Update") : tr("Create")}</span><h2>${lang === "he" ? `${title(m.label)} – ${record ? "עריכה" : "חדש"}` : `${record ? "Edit" : "New"} ${m.label.replace(/s$/, "")}`}</h2></div><button type="button" class="icon-btn" aria-label="${tr("Close")}" onclick="$('#modal').remove()">×</button></div><div class="form-grid">${fields.filter((f) => f !== "mime_type").map((f) => inputField(f, record ? (record[f] ?? null) : defaults[f])).join("")}</div><div class="modal-actions"><button type="button" class="btn secondary" onclick="$('#modal').remove()">${tr("Cancel")}</button><button class="btn">${record ? tr("Save changes") : tr("Create record")}</button></div></form></div>`,
   );
   if (current === "invoices" || current === "quotes") wireVatCalculation(record);
-  wireNamePickers();
-  $("#recordForm").onsubmit = async (e) => {
-    e.preventDefault();
-    const data = Object.fromEntries(new FormData(e.target));
+  const readForm = () => {
+    const data = Object.fromEntries(new FormData($("#recordForm")));
     for (const [k, v] of Object.entries(data))
       if (
         [
@@ -2651,6 +2650,15 @@ async function openForm(record) {
         .split(",")
         .map((t) => t.trim())
         .filter(Boolean);
+    return data;
+  };
+  const opened = readForm();
+  // These lists still load; until then the saved choice is what the form shows.
+  for (const select of $$("#recordForm select[data-picker]")) opened[select.name] = select.dataset.current;
+  wireNamePickers();
+  $("#recordForm").onsubmit = async (e) => {
+    e.preventDefault();
+    let data = readForm();
     if (
       fields.includes("email") &&
       fields.includes("phone") &&
@@ -2659,6 +2667,15 @@ async function openForm(record) {
     ) {
       toast(tr("Enter a phone number or email so you have a way to reach them"));
       return;
+    }
+    if (record) {
+      // Only what was changed here: a colleague may have marked the invoice paid while this form was open.
+      const changed = (k) => JSON.stringify(data[k]) !== JSON.stringify(opened[k]),
+        // They add up only together.
+        amounts = current === "payroll" ? ["base_salary", "bonuses", "deductions", "tax", "net_salary"] : ["subtotal", "vat_rate", "vat_amount", "total"],
+        amountsChanged = amounts.some(changed);
+      data = Object.fromEntries(Object.entries(data).filter(([k]) => changed(k) || (amountsChanged && amounts.includes(k))));
+      if (!Object.keys(data).length) return $("#modal").remove();
     }
     const save = $("#recordForm .modal-actions .btn:not(.secondary)");
     save.disabled = true;
@@ -2703,13 +2720,16 @@ function wireVatCalculation(record) {
   vatAmountEl.tabIndex = -1;
   totalEl.tabIndex = -1;
   const recalc = () => {
-    const subtotal = Number(subtotalEl.value || 0),
-      vatRate = Number(vatRateEl.value || 0),
-      vatAmount = Math.round(subtotal * (vatRate / 100) * 100) / 100;
-    vatAmountEl.value = vatAmount.toFixed(2);
-    totalEl.value = (subtotal + vatAmount).toFixed(2);
+    // In whole agorot: 2350.25 at 18% is exactly 423.045 and has to become 423.05.
+    const subtotal = Math.round(Number(subtotalEl.value || 0) * 100),
+      vatAmount = Math.round((subtotal * Number(vatRateEl.value || 0)) / 100);
+    vatAmountEl.value = (vatAmount / 100).toFixed(2);
+    totalEl.value = ((subtotal + vatAmount) / 100).toFixed(2);
   };
   subtotalEl.addEventListener("input", recalc);
+  subtotalEl.addEventListener("change", () => {
+    if (subtotalEl.value) subtotalEl.value = Math.round(Number(subtotalEl.value) * 100) / 100;
+  });
   vatRateEl.addEventListener("input", recalc);
   // A saved document keeps its amounts until someone changes the sum or the rate.
   if (!record) recalc();
