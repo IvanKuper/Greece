@@ -1156,6 +1156,7 @@ function endSession() {
   localStorage.removeItem("csrfToken");
   token = "";
   user = null;
+  openRecord = null;
 }
 async function api(url, opt = {}) {
   const r = await authFetch(url, {
@@ -1312,11 +1313,14 @@ function newScreen() {
   old.replaceWith(el);
   return el;
 }
+// Opens the customer or employee shown now, so a refresh after a late save does not jump back to the list.
+let openRecord = null;
 async function render() {
   history.replaceState({}, "", `/crm#${current}`);
   $$("[data-module]").forEach((b) =>
     b.classList.toggle("active", b.dataset.module === current),
   );
+  if (openRecord) return openRecord();
   newScreen();
   if (current === "dashboard") return dashboard();
   if (modules[current].pipeline) return pipeline();
@@ -1404,6 +1408,7 @@ async function calendarView() {
   const el = $("#content");
   try {
     const x = { data: await allRows("/calendar_events?sort=start_at&dir=asc") };
+    if (!el.isConnected) return;
     cache.calendar_events = x.data;
     el.innerHTML = `${pageHead(tr("Team Calendar"), tr("Meetings, deadlines, reminders and schedules."), may("create") ? `<button class="btn" onclick="openForm(null)">＋ ${tr("New event")}</button>` : "")}<div class="card"><div class="calendar-list">${x.data.map((e) => `<div class="activity-row"><div class="avatar" style="border-radius:10px">${new Date(e.start_at).getDate()}</div><div style="flex:1"><b>${escapeHtml(e.title)}</b><div class="muted">${new Date(e.start_at).toLocaleString(lang === "he" ? "he-IL" : "en-GB")} · ${escapeHtml(e.location || tr("No location"))}</div></div><span class="badge ${escapeHtml(e.status)}">${title(e.event_type)}</span>${may("update") ? `<button class="btn secondary" onclick="openEdit('${e.id}')">${tr("Edit")}</button>` : ""}</div>`).join("") || `<div class="empty">${tr("No events scheduled")}</div>`}</div></div>`;
   } catch (e) {
@@ -1414,6 +1419,7 @@ async function automationsView() {
   const el = $("#content");
   try {
     const x = await api("/automation_rules?limit=100");
+    if (!el.isConnected) return;
     cache.automation_rules = x.data;
     el.innerHTML = `${pageHead(tr("CRM Automations"), tr("Rules create follow-ups and notifications automatically."), `<button class="btn secondary" onclick="openForm(null)">＋ ${tr("New rule")}</button><button class="btn" onclick="runAutomations()">▶ ${tr("Run now")}</button>`)}<div class="grid3">${x.data.map((r) => `<div class="card"><div class="card-head"><span class="badge ${r.active ? "active" : "inactive"}">${r.active ? tr("Active") : tr("Paused")}</span><button class="btn secondary" onclick="openEdit('${r.id}')">${tr("Edit")}</button></div><h3>${escapeHtml(r.name)}</h3><p class="muted">${title(r.trigger_event)} · ${title(r.entity_type)}</p><small>${r.run_count || 0} ${tr("runs")} · ${tr("Last")} ${date(r.last_run_at) || tr("never")}</small></div>`).join("")}</div>`;
   } catch (e) {
@@ -1735,6 +1741,7 @@ async function settingsView() {
   const el = $("#content");
   try {
     const s = await api("/business-settings");
+    if (!el.isConnected) return;
     businessSettingsCache = s;
     el.innerHTML = `${pageHead(title("Business Settings"), tr("Generated values can be replaced with your real company information."))}<div class="grid3">${Object.entries(
       s,
@@ -1773,6 +1780,7 @@ async function editSetting(key) {
   }
 }
 async function customer360(customerId) {
+  openRecord = () => customer360(customerId);
   const el = newScreen();
   el.innerHTML = skeleton360();
   try {
@@ -1827,6 +1835,7 @@ async function customer360(customerId) {
   }
 }
 async function employee360(employeeId) {
+  openRecord = () => employee360(employeeId);
   const el = newScreen();
   el.innerHTML = skeleton360();
   try {
@@ -2604,6 +2613,7 @@ async function pipeline() {
   el.innerHTML = skeletonPipeline();
   try {
     const deals = await allRows("/deals");
+    if (!el.isConnected) return;
     cache.deals = deals;
     const stages = DEAL_STAGES;
     const q = search.trim().toLowerCase(),
@@ -2914,13 +2924,14 @@ function confirmDialog(message) {
       "beforeend",
       `<div class="modal-backdrop" id="confirmModal"><div class="modal" style="max-width:420px"><p style="margin:0 0 20px">${escapeHtml(message)}</p><div class="modal-actions"><button type="button" class="btn secondary" id="confirmCancel">${tr("Cancel")}</button><button type="button" class="btn danger" id="confirmOk">${tr("Delete")}</button></div></div></div>`,
     );
+    const box = document.body.lastElementChild;
     const cleanup = (result) => {
-      $("#confirmModal")?.remove();
+      box.remove();
       resolve(result);
     };
-    $("#confirmCancel").onclick = () => cleanup(false);
-    $("#confirmOk").onclick = () => cleanup(true);
-    $("#confirmOk").focus();
+    $("#confirmCancel", box).onclick = () => cleanup(false);
+    $("#confirmOk", box).onclick = () => cleanup(true);
+    $("#confirmOk", box).focus();
   });
 }
 function promptForm(title, fields, submitLabel = tr("Submit"), note = "") {
@@ -2944,17 +2955,18 @@ function promptForm(title, fields, submitLabel = tr("Submit"), note = "") {
       "beforeend",
       `<div class="modal-backdrop" id="promptModal"><form class="modal" id="promptFormEl" style="max-width:420px"><div class="card-head"><h2>${escapeHtml(title)}</h2><button type="button" class="icon-btn" aria-label="${tr("Close")}" id="promptClose">×</button></div>${note ? `<p class="muted" style="margin:0 0 16px;word-break:break-all">${note}</p>` : ""}<div id="promptError" style="color:var(--red);font-size:14px;min-height:20px"></div>${fieldsHtml}<div class="modal-actions"><button type="button" class="btn secondary" id="promptCancel">${tr("Cancel")}</button><button class="btn">${escapeHtml(submitLabel)}</button></div></form></div>`,
     );
+    const box = document.body.lastElementChild;
     const cleanup = (result) => {
-      $("#promptModal")?.remove();
+      box.remove();
       resolve(result);
     };
-    $("#promptClose").onclick = () => cleanup(null);
-    $("#promptCancel").onclick = () => cleanup(null);
-    $("#promptFormEl").onsubmit = (e) => {
+    $("#promptClose", box).onclick = () => cleanup(null);
+    $("#promptCancel", box).onclick = () => cleanup(null);
+    $("#promptFormEl", box).onsubmit = (e) => {
       e.preventDefault();
       cleanup(Object.fromEntries(new FormData(e.target)));
     };
-    $("#promptFormEl input, #promptFormEl select")?.focus();
+    $("input, select", box)?.focus();
   });
 }
 function promptPasswordForm(title, description, onSubmit) {
@@ -3060,14 +3072,15 @@ function cell(k, v) {
 }
 async function globalSearch(e) {
   const box = $("#searchResults"),
-    q = e.target.value.trim();
+    q = e.target.value.trim(),
+    module = current;
   if (q.length < 2) {
     box.classList.remove("show");
     return;
   }
   try {
     const x = await api("/search?q=" + encodeURIComponent(q));
-    if (e.target.value.trim() !== q) return;
+    if (e.target.value.trim() !== q || current !== module) return;
     box.innerHTML = x.length
       ? x
           .map(
@@ -3083,6 +3096,7 @@ async function goToSearchResult(type, id) {
   $("#searchResults")?.classList.remove("show");
   if (!modules[type]) return openModule(type);
   current = type;
+  openRecord = null;
   page = 1;
   search = "";
   $(".sidebar")?.classList.remove("open");
@@ -3101,6 +3115,7 @@ async function goToSearchResult(type, id) {
 function openModule(k) {
   if (!modules[k]) return;
   current = k;
+  openRecord = null;
   page = 1;
   search = "";
   $(".sidebar")?.classList.remove("open");

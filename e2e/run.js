@@ -1,5 +1,5 @@
 // Names of the workspace page (public/crm.js), used inside page.evaluate.
-/* global token:writable, current:writable, mailStatus:writable, cache, openModule, openForm, openEdit, removeRecord, goToSearchResult, inputField */
+/* global token:writable, current:writable, mailStatus:writable, cache, openModule, openForm, openEdit, removeRecord, goToSearchResult, customer360, promptForm, inputField */
 const puppeteer = require("puppeteer-core");
 const { AxePuppeteer } = require("@axe-core/puppeteer");
 const assert = require("node:assert/strict");
@@ -337,6 +337,33 @@ const clickSubmit = (page) =>
     await crmPage.click("#confirmOk");
     seen.deletedFrom = await answer(200, {});
 
+    await go("customers");
+    await crmPage.evaluate("selectedIds.add('none'); bulkDelete(); 0");
+    await go("invoices");
+    hold = (r) => r.method() === "DELETE";
+    await crmPage.click("#confirmOk");
+    seen.bulkDeletedFrom = await answer(200, {});
+
+    // The list is refreshed after a delete, but not on top of the customer opened meanwhile.
+    await go("customers");
+    await crmPage.evaluate(() => { removeRecord("none"); });
+    hold = (r) => r.method() === "DELETE";
+    await crmPage.click("#confirmOk");
+    await waiting();
+    const opened = await crmPage.evaluate(() => { customer360(cache.customers[0].id); return cache.customers[0].company_name; });
+    await crmPage.waitForSelector("#aiSummaryArea");
+    await answer(200, {});
+    seen.staysOnCustomer = (await heading()) === opened;
+
+    // The question on top answers for itself, not for the one below it.
+    await crmPage.evaluate(() => {
+      promptForm("First", [{ name: "a", label: "A" }]);
+      promptForm("Second", [{ name: "b", label: "B" }]);
+    });
+    await crmPage.$$eval("#promptCancel", (b) => b.at(-1).click());
+    seen.questionLeft = await crmPage.$$eval("#promptModal h2", (h) => h.map((x) => x.textContent).join());
+    await crmPage.$$eval("#promptCancel", (b) => b[0].click());
+
     // A search result opens its record only while its own screen is shown.
     hold = (r) => r.url().includes("/tasks?id=");
     await crmPage.evaluate(() => { goToSearchResult("tasks", "late"); });
@@ -349,7 +376,8 @@ const clickSubmit = (page) =>
     await crmPage.setRequestInterception(false);
     assert.deepEqual(seen, {
       lateTable: "Invoices", lateRows: false, lateError: "Invoices", page: 3, oldButtons: 0, ownAnswer: 1,
-      forms: 1, typed: "Kept", savedTo: "customers", nextForm: 1, deletedFrom: "customers", lateForm: 0,
+      forms: 1, typed: "Kept", savedTo: "customers", nextForm: 1, deletedFrom: "customers", bulkDeletedFrom: "customers",
+      staysOnCustomer: true, questionLeft: "First", lateForm: 0,
     });
     console.log("✓ A late answer, form or question stays with its own screen");
 
