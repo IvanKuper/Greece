@@ -16,6 +16,8 @@ const {
   mayOpenFile,
   isFileRole,
   openFilesOnly,
+  withoutSecrets,
+  hideLinks,
 } = require("./auth");
 const mailer = require("./mailer");
 const push = require("./push");
@@ -253,7 +255,11 @@ async function createBackup(userId) {
   }
 }
 function businessOSRoutes(app) {
-  const { cleaned, filled, OWN_NOTIFICATIONS } = require("./api");
+  const { cleaned, filled, OWN_NOTIFICATIONS, wrongAmounts, WRONG_AMOUNTS } = require("./api");
+  // The link in a quote is the customer's signature: only who may edit quotes gets it.
+  const quotesFor = (user, rows) => (can(user, "invoices.update") ? rows : rows.map(withoutSecrets));
+  const refuseAmounts = (res) =>
+    res.status(400).json({ error: { message: WRONG_AMOUNTS } });
   app.get("/api/v1/public/business", (req, res) => {
     // Only what the public pages show: the table also holds internal settings.
     const all = settings();
@@ -305,7 +311,7 @@ function businessOSRoutes(app) {
       if (!customer) return res.sendStatus(404);
       const all = (q, ...p) => db.prepare(q).all(...p);
       res.json({
-        customer,
+        customer: withoutSecrets(customer),
         contacts: all(
           "SELECT * FROM customer_contacts WHERE customer_id=? ORDER BY primary_contact DESC,name",
           customer.id,
@@ -322,9 +328,9 @@ function businessOSRoutes(app) {
           "SELECT * FROM invoices WHERE customer_id=? ORDER BY issue_date DESC",
           customer.id,
         ),
-        quotes: all(
-          "SELECT * FROM quotes WHERE customer_id=? ORDER BY created_at DESC",
-          customer.id,
+        quotes: quotesFor(
+          req.user,
+          all("SELECT * FROM quotes WHERE customer_id=? ORDER BY created_at DESC", customer.id),
         ),
         assets: all(
           "SELECT * FROM assets WHERE customer_id=? ORDER BY name",
@@ -912,7 +918,7 @@ function businessOSRoutes(app) {
           .prepare(
             "SELECT * FROM monitoring_events WHERE resolved_at IS NULL ORDER BY created_at DESC LIMIT 20",
           )
-          .all(),
+          .all().map((x) => ({ ...x, metadata: hideLinks(x.metadata) })),
         integrations: db
           .prepare(
             "SELECT provider,mode,status,last_sync_at,last_error FROM provider_integrations",
@@ -1105,7 +1111,7 @@ function businessOSRoutes(app) {
           `SELECT * FROM quotes WHERE ${where} ORDER BY ${sort} ${dir} LIMIT ? OFFSET ?`,
         )
         .all(...params, limit, (page - 1) * limit);
-      res.json({ data, pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
+      res.json({ data: quotesFor(req.user, data), pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
     },
   );
   app.post(
@@ -1118,6 +1124,7 @@ function businessOSRoutes(app) {
         return res
           .status(400)
           .json({ error: { message: "A number and title are required" } });
+      if (wrongAmounts(data)) return refuseAmounts(res);
       const qid = id(),
         ts = now(),
         row = {
@@ -1133,7 +1140,7 @@ function businessOSRoutes(app) {
         `INSERT INTO quotes (${keys.join(",")}) VALUES (${keys.map(() => "?").join(",")})`,
       ).run(...keys.map((k) => row[k]));
       audit(req, "quote.create", "quote", qid, null, row);
-      res.status(201).json(db.prepare("SELECT * FROM quotes WHERE id=?").get(qid));
+      res.status(201).json(quotesFor(req.user, [db.prepare("SELECT * FROM quotes WHERE id=?").get(qid)])[0]);
     },
   );
   const refuseSigned = (res) =>
@@ -1149,8 +1156,9 @@ function businessOSRoutes(app) {
       const data = {
           ...cleaned(req.body, QUOTE_FIELDS),
           updated_at: now(),
-        },
-        keys = Object.keys(data);
+        };
+      if (wrongAmounts(data, before)) return refuseAmounts(res);
+      const keys = Object.keys(data);
       db.prepare(
         `UPDATE quotes SET ${keys.map((k) => `${k}=?`).join(",")} WHERE id=?`,
       ).run(...keys.map((k) => data[k]), req.params.id);
@@ -1177,9 +1185,10 @@ function businessOSRoutes(app) {
     authenticate,
     permit("invoices.read"),
     (req, res) => {
-      const rows = db
-          .prepare("SELECT * FROM quotes ORDER BY created_at DESC LIMIT 10000")
-          .all(),
+      const rows = quotesFor(
+          req.user,
+          db.prepare("SELECT * FROM quotes ORDER BY created_at DESC LIMIT 10000").all(),
+        ),
         keys = Object.keys(rows[0] || {}),
         esc = (v) => '"' + String(v ?? "").replaceAll('"', '""') + '"';
       res

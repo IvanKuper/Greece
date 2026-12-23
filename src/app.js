@@ -9,7 +9,7 @@ const cookieParser = require("cookie-parser");
 const { rateLimit } = require("express-rate-limit");
 const crypto = require("crypto");
 const { db, id, now } = require("./db");
-const { authRoutes } = require("./auth");
+const { authRoutes, hideLinks } = require("./auth");
 const { apiRoutes } = require("./api");
 const mailer = require("./mailer");
 const push = require("./push");
@@ -535,7 +535,7 @@ app.use((err, req, res, next) => {
       "unhandled_error",
       String(err.message || err).slice(0, 1000),
       JSON.stringify({
-        path: req.path,
+        path: hideLinks(req.path),
         request_id: res.getHeader("X-Request-Id"),
       }),
       now(),

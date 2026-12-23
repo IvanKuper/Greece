@@ -256,10 +256,10 @@ test("the public site gets only the public business details", async () => {
 
 test("a signed quote can no longer be edited or deleted", async () => {
   const make = async (number) =>
-    (await call(AC, "POST", "/quotes", { number, title: "Cleaning", status: "sent", total: 100 })).json();
+    (await call(AC, "POST", "/quotes", { number, title: "Cleaning", status: "sent", subtotal: 100, vat_rate: 0, total: 100 })).json();
   const open = await make("Q-OPEN"),
     signed = await make("Q-SIGNED");
-  assert.equal((await call(AC, "PATCH", `/quotes/${open.id}`, { total: 150 })).status, 200);
+  assert.equal((await call(AC, "PATCH", `/quotes/${open.id}`, { subtotal: 150, vat_rate: 0, total: 150 })).status, 200);
   assert.equal((await call(AC, "DELETE", `/quotes/${open.id}`)).status, 204);
   const accept = await fetch(`${base}/api/v1/public/quotes/${signed.public_token}/accept`, {
     method: "POST",
@@ -268,7 +268,7 @@ test("a signed quote can no longer be edited or deleted", async () => {
   });
   assert.equal(accept.status, 200);
   for (const role of [AC, SA]) {
-    assert.equal((await call(role, "PATCH", `/quotes/${signed.id}`, { total: 999 })).status, 409);
+    assert.equal((await call(role, "PATCH", `/quotes/${signed.id}`, { subtotal: 999, vat_rate: 0, total: 999 })).status, 409);
     assert.equal((await call(role, "DELETE", `/quotes/${signed.id}`)).status, 409);
   }
   const row = db.prepare("SELECT total,status FROM quotes WHERE id=?").get(signed.id);
@@ -351,4 +351,52 @@ test("production refuses to start without its own signing secrets", () => {
     }
   }
   assert.equal(start("d.db", "./src/auth").status, 0, "development still works without them");
+});
+
+test("only roles that may edit quotes receive a quote's signing link, and no list holds a portal link", async () => {
+  // Tests above ended some of these sessions.
+  for (const role of ROLES) tokens[role] = await login(users[role]);
+  const customer = (await db.prepare("SELECT id FROM customers LIMIT 1").get()).id,
+    q = await (await call(AC, "POST", "/quotes", { number: "Q-LINK", title: "Linked", customer_id: customer, status: "sent" })).json();
+  await db.prepare("UPDATE customers SET portal_token='portal-link-secret' WHERE id=?").run(customer);
+  assert.match(q.public_token, /^[0-9a-f]{48}$/);
+  // Written before audit entries were cleaned.
+  await db.prepare("INSERT INTO audit_logs VALUES(?,?,?,?,?,?,?,?,?,?)").run(crypto.randomUUID(), null, "quote.update", "quote", q.id, JSON.stringify(q), JSON.stringify({ ...q, portal_token: "portal-link-secret" }), "", "", new Date().toISOString());
+  // A customer's request that the database failed is reported in Monitoring, with its address.
+  const real = db.prepare;
+  db.prepare = function (sql) {
+    if (/UPDATE quotes SET status='accepted'|INSERT INTO service_requests/.test(sql)) throw new Error("no database");
+    return real.call(db, sql);
+  };
+  const visitor = (path, body) => fetch(base + "/api/v1/public" + path, { method: "POST", headers: { "content-type": "application/json", ...from() }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await visitor(`/quotes/${q.public_token}/accept`, { signed_name: "C", version: q.updated_at })).status, 500);
+    assert.equal((await visitor("/portal/portal-link-secret/service-requests", { title: "Leak" })).status, 500);
+  } finally {
+    db.prepare = real;
+  }
+  await new Promise((r) => setTimeout(r, 200));
+  // Logged before addresses were cleaned.
+  await db.prepare("INSERT INTO monitoring_events(id,level,source,event_type,message,metadata,created_at) VALUES('old-link','error','api','x','x',?,'2020')").run(JSON.stringify({ path: `/api/v1/public/quotes/${q.public_token}/accept` }));
+  const paths = app.router.stack
+      .filter((l) => l.route?.methods.get && String(l.route.path).startsWith("/api/") && !/stream|\/public\/|\/backups\/:id/.test(l.route.path))
+      .map((l) => l.route.path),
+    tables = paths.map((p) => p.match(/^\/api\/v1\/([a-z_]+)$/)?.[1]).filter(Boolean),
+    urls = paths.flatMap((p) => (p.includes(":table") ? tables.map((t) => p.replace(":table", t)) : [p])).map((p) => p.replace("customers/:id", `customers/${customer}`).replace("quotes/:id", `quotes/${q.id}`).replace(/:\w+/g, "none")),
+    found = [];
+  assert.ok(urls.includes("/api/v1/quotes") && urls.includes(`/api/v1/customers/${customer}/360`) && urls.includes("/api/v1/export/quotes.csv"));
+  for (const role of ROLES)
+    for (const url of [...urls, "/api/v1/search?q=Linked"]) {
+      const r = await fetch(base + url + (url.includes("?") ? "" : "?limit=100"), { headers: { authorization: "Bearer " + tokens[role], ...from() } }),
+        text = await r.text();
+      assert.ok(r.status !== 429 && (r.status !== 401 || url.includes("/apps/")), `${r.status} ${role} ${url}`);
+      if (text.includes("portal-link-secret")) found.push(`${role} ${url} portal`);
+      if (text.includes(q.public_token) && ![SA, AC].includes(role)) found.push(`${role} ${url} quote`);
+    }
+  assert.deepEqual(found, []);
+  assert.ok(!(await (await call(MG, "PATCH", `/customers/${customer}`, { notes: "n" })).text()).includes("portal-link-secret"));
+  const list = await (await call(AC, "GET", `/quotes?id=${q.id}`)).json();
+  assert.equal(list.data[0].public_token, q.public_token, "who edits quotes still copies the link");
+  const seen = await (await call(RO, "GET", `/quotes?id=${q.id}`)).json();
+  assert.equal(seen.data[0].number, "Q-LINK");
 });
