@@ -33,6 +33,8 @@
     badEmail: ["נא להזין כתובת אימייל תקינה", "Please enter a valid email address", "Пожалуйста, введите корректный адрес эл. почты"],
     tooMany: ["נשלחו כמה פניות ברצף. נסו שוב בעוד כמה דקות, או התקשרו אלינו.", "Several requests were sent in a row. Try again in a few minutes, or call us.", "Отправлено несколько запросов подряд. Попробуйте через несколько минут или позвоните нам."],
     failed: ["השליחה לא הצליחה. נסו שוב, או התקשרו אלינו.", "Sending failed. Try again, or call us.", "Не удалось отправить. Попробуйте снова или позвоните нам."],
+    tooLong: ["הטקסט ארוך מדי (עד 2,000 תווים). קצרו אותו ושלחו שוב.", "The text is too long (up to 2,000 characters). Shorten it and send again.", "Текст слишком длинный (до 2,000 символов). Сократите его и отправьте снова."],
+    sending: ["המועמדות הקודמת עוד נשלחת. חכו רגע ונסו שוב.", "Your previous application is still being sent. Wait a moment and try again.", "Предыдущая заявка ещё отправляется. Подождите немного и попробуйте снова."],
   };
   const say = (key) => TEXT[key][langIndex()];
   // Texts the compiled app wrote in one language only.
@@ -125,6 +127,21 @@
     location.replace(destination);
     return true;
   }
+  // The answer came after the applicant closed the pop-up: tell them on the page itself.
+  function showNotice(text) {
+    document.querySelector(".application-notice")?.remove();
+    const notice = document.createElement("div");
+    notice.className = "application-notice";
+    notice.setAttribute("role", "alert");
+    notice.innerHTML = '<span></span><button type="button">×</button>';
+    notice.firstChild.textContent = text;
+    notice.lastChild.setAttribute("aria-label", say("close"));
+    notice.lastChild.onclick = () => notice.remove();
+    // A press outside closes the app's pop-up; this notice may lie over a form opened again.
+    notice.onpointerdown = (e) => e.stopPropagation();
+    document.body.append(notice);
+  }
+  let sendingApplication = false;
   async function submitApplication(button) {
     const dialog =
         button.closest('[role="dialog"]') ||
@@ -152,9 +169,15 @@
       msg.textContent = text;
     };
     // Same rule as the contact form: a wrong number means nobody can call the applicant back.
-    const digits = phone.replace(/\D/g, "").length;
-    if (digits < 9 || digits > 13) return showError(say("badPhone"));
+    const digits = phone.replace(/\D/g, "").replace(/^00/, "").length;
+    if (digits < 9 || digits > 15) return showError(say("badPhone"));
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return showError(say("badEmail"));
+    if (experience.length > 2000) return showError(say("tooLong")); // the server cuts there
+    // The pop-up can be closed and opened again while the first application is on its way.
+    if (sendingApplication) return showError(say("sending"));
+    sendingApplication = true;
+    document.querySelector(".application-notice")?.remove();
+    const closed = () => !dialog.isConnected || dialog.dataset.state === "closed";
     const label = [...button.childNodes];
     button.disabled = true;
     button.textContent = "…";
@@ -171,6 +194,7 @@
         }),
       });
       if (!r.ok) throw Error(say(r.status === 429 ? "tooMany" : "failed"));
+      if (closed()) return showNotice(`${job_title}: ${say("applied")} ${say("appliedNext")}`);
       // The app owns this pop-up: hide its form and close through its own X. Removing the pop-up's
       // parent, as before, removed <body> itself and left the applicant on an empty page.
       const appClose = dialog.querySelector(":scope > button");
@@ -185,7 +209,11 @@
     } catch (error) {
       button.disabled = false;
       button.replaceChildren(...label);
-      showError(error instanceof TypeError ? say("failed") : error.message);
+      const text = error instanceof TypeError ? say("failed") : error.message;
+      if (closed()) showNotice(`${job_title}: ${text}`);
+      else showError(text);
+    } finally {
+      sendingApplication = false;
     }
   }
   // The side menu, the gallery pop-up and the accessibility menu of the compiled app have no keyboard
@@ -198,7 +226,17 @@
     return null;
   };
   let openClose = null,
-    opener = null;
+    opener = null,
+    giveBack = true; // closed with X, Escape or a press beside it; a chosen link keeps its own place
+  // The gallery remembers its filter as a translated word, so after a language switch no filter matches
+  // and it shows nothing. Choose the same filter again, by its place in the row.
+  let galleryFilter = 0;
+  function patchGallery() {
+    const filters = [...document.querySelectorAll("#projects .flex-wrap > button")],
+      chosen = filters.findIndex((b) => b.classList.contains("bg-copper"));
+    if (chosen >= 0) galleryFilter = chosen;
+    else filters[galleryFilter]?.click();
+  }
   function patchPanels() {
     const close = panelClose();
     if (close) setAttr(close, "aria-label", translate("Close"));
@@ -206,7 +244,7 @@
       opener = document.activeElement;
       close.focus({ preventScroll: true });
     }
-    if (!close && openClose) opener?.focus({ preventScroll: true });
+    if (!close && openClose && giveBack) opener?.focus({ preventScroll: true });
     openClose = close;
     const settings = document.querySelector(".fixed.z-50 h3.font-heading")?.closest(".fixed");
     if (settings) {
@@ -269,6 +307,7 @@
     for (const button of document.querySelectorAll("button[aria-label]"))
       setAttr(button, "aria-label", translate(button.getAttribute("aria-label")));
     patchPanels();
+    patchGallery();
     // The hero heading is two block spans; without a space a screen reader reads "שמניעאת".
     const hero = document.querySelector("#hero h1");
     if (hero && hero.children.length > 1) {
@@ -464,6 +503,7 @@
     (e) => {
       // The accessibility switches change only a class: read their state again after the app has redrawn.
       setTimeout(patch);
+      giveBack = Boolean(openClose?.contains(e.target)) || e.target.matches(".fixed.inset-0");
       const application = e.target.closest("button");
       if (
         application &&

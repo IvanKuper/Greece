@@ -181,8 +181,8 @@ const clickSubmit = (page) =>
       assert.equal(await visitor.$eval('[data-contact-field="location"]', (x) => x.value), "Typed before the switch", "the language switch lost what was typed");
       await visitor.click("button.fixed[aria-label]");
       await visitor.waitForSelector(".fixed h3.font-heading");
-      // The gallery fades its old cards out.
-      await visitor.waitForFunction(() => !/[\u0590-\u05FF]/.test(document.querySelector("#projects").textContent), { timeout: 5000 });
+      // The gallery fades its old cards out, and must show the translated ones instead of nothing.
+      await visitor.waitForFunction(() => document.querySelectorAll("#projects div.cursor-pointer").length === 6 && !/[\u0590-\u05FF]/.test(document.querySelector("#projects").textContent), { timeout: 5000 });
       const hebrew = await visitor.evaluate(() => {
         const texts = [document.title],
           walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -258,6 +258,151 @@ const clickSubmit = (page) =>
     assert.match(await keys.$eval("#root", (r) => r.innerText), /העמוד לא נמצא/, "the not-found page is not in Hebrew");
     await keys.browserContext().close();
     console.log("✓ Section links from other pages, keyboard use of the gallery and menus, Hebrew not-found page");
+
+    // Small things on the public pages, each on its own page. Forms are held here and never reach the server.
+    const faults = [];
+    const until = async (done) => {
+      for (let i = 0; i < 50 && !done(); i++) await new Promise((next) => setTimeout(next, 100));
+      assert.ok(done(), "the form was not sent as expected");
+    };
+    const setField = (p, name, value) => p.$eval(`[data-contact-field="${name}"]`, (x, v) => { x.value = v; }, value);
+    // The server allows 240 calls a minute; these pages share one answer to each, so the checks after them have room.
+    const answers = {};
+    const shared = async (r) => {
+      const get = async () => {
+        const x = await fetch(r.url(), { method: r.method(), headers: { "Content-Type": "application/json" }, body: r.postData() });
+        return { status: x.status, contentType: x.headers.get("content-type") || "text/plain", body: await x.text() };
+      };
+      await r.respond(await (answers[r.method() + r.url()] ??= get())).catch(() => {}); // the page may be closed by now
+    };
+    const detail = async (name, path, check) => {
+      const context = await browser.createBrowserContext(), p = await context.newPage(), held = [];
+      try {
+        await p.setViewport({ width: 1366, height: 800 });
+        await p.setRequestInterception(true);
+        p.on("request", (r) => (/\/public\/(leads|applications)$/.test(r.url()) ? held.push(r) : r.url().includes("/api/") ? shared(r) : r.continue()));
+        await p.goto(base + path, { waitUntil: "networkidle0" });
+        await check(p, held);
+      } catch (error) {
+        faults.push(`${name}: ${error.message.split("\n")[0]}`);
+      }
+      await context.close();
+    };
+    const language = (p, code) => p.evaluate((c) => [...document.querySelectorAll("nav button")].find((b) => b.textContent.trim() === c).click(), code);
+    const cards = (p, count) => p.waitForFunction((n) => document.querySelectorAll("#projects div.cursor-pointer").length === n, { timeout: 5000 }, count);
+    const openJob = async (p) => {
+      await p.evaluate(() => [...document.querySelectorAll("#jobs button")].find((b) => b.textContent.includes("הגש מועמדות")).click());
+      await p.waitForSelector("[role=dialog] input");
+    };
+    const fillJob = (p, phone, experience = "") =>
+      p.$$eval("[role=dialog] input, [role=dialog] textarea", (fields, values) => {
+        for (const [i, x] of fields.entries()) {
+          Object.getOwnPropertyDescriptor(Object.getPrototypeOf(x), "value").set.call(x, values[i]);
+          x.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }, ["E2E Detail", phone, "", experience]);
+    const sendJob = (p) => p.evaluate(() => [...document.querySelectorAll("[role=dialog] button")].find((b) => b.textContent.includes("שלח מועמדות")).click());
+    const fillContact = async (p, over = {}) => {
+      const v = { location: "", message: "", full_name: "E2E Detail", phone: "0500001234", ...over };
+      const next = () => p.click("#stable-contact-form button[type=submit]");
+      await p.click("[data-service=both]");
+      await next();
+      await setField(p, "location", v.location);
+      await setField(p, "message", v.message);
+      await next();
+      if (await p.$eval("#contact-error", (x) => x.textContent)) return;
+      await setField(p, "full_name", v.full_name);
+      await setField(p, "phone", v.phone);
+      await next();
+    };
+
+    await detail("gallery keeps its cards and filter after a language switch", "/", async (p) => {
+      await language(p, "EN");
+      await cards(p, 6);
+      await p.evaluate(() => document.querySelectorAll("#projects .flex-wrap > button")[1].click());
+      await cards(p, 2);
+      await language(p, "RU");
+      await p.waitForFunction(() => document.querySelector("#projects .flex-wrap > button.bg-copper")?.textContent === "Уборка", { timeout: 5000 });
+      await cards(p, 2);
+    });
+    await detail("closing the job pop-up while sending: one send, and the failure is still told", "/", async (p, held) => {
+      await openJob(p);
+      await fillJob(p, "0500001234");
+      await sendJob(p);
+      await until(() => held.length === 1);
+      await p.click("[role=dialog] > button");
+      await p.waitForFunction(() => !document.querySelector("[role=dialog]"), { timeout: 5000 });
+      await openJob(p);
+      await fillJob(p, "0500001234");
+      await sendJob(p);
+      await p.waitForSelector("[role=dialog] [data-application-error]", { timeout: 5000 });
+      assert.equal(held.length, 1, "the application was sent twice");
+      held[0].respond({ status: 500, contentType: "application/json", body: "{}" });
+      await p.waitForFunction(() => [...document.querySelectorAll("[role=alert]")].some((x) => !x.closest("[role=dialog]") && x.textContent.includes("השליחה לא הצליחה")), { timeout: 5000 });
+      await p.click(".application-notice button");
+      assert.ok(await p.$("[role=dialog] input"), "closing the notice closed the form");
+      await sendJob(p); // the first one is over, so a new try goes out
+      await until(() => held.length === 2);
+    });
+    await detail("job form takes a number dialled with 00", "/", async (p, held) => {
+      await openJob(p);
+      await fillJob(p, "0030 691 234 5678");
+      await sendJob(p);
+      await until(() => held.length === 1);
+    });
+    await detail("a section chosen in the side menu by keyboard keeps the visitor there", "/", async (p) => {
+      const open = async () => {
+        await p.click("nav.fixed button");
+        await p.waitForFunction(() => document.activeElement.closest("aside"), { timeout: 5000 });
+      };
+      const closed = () => p.waitForFunction(() => !document.querySelector("aside.fixed"), { timeout: 5000 });
+      await open();
+      await p.focus('aside a[href="/#jobs"]');
+      await p.keyboard.press("Enter");
+      await closed();
+      await p.keyboard.press("Tab");
+      assert.ok(await p.evaluate(() => Boolean(document.activeElement.closest("#jobs"))), "Tab does not continue inside the section");
+      await p.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
+      await open();
+      await p.keyboard.press("Enter"); // focus is on the X
+      await closed();
+      await p.waitForFunction(() => document.activeElement.closest("nav.fixed"), { timeout: 5000 });
+    });
+    await detail("the arrow on /process points forward in English and Russian", "/process", async (p) => {
+      for (const code of ["en", "ru"]) {
+        await p.evaluate((c) => localStorage.setItem("app_lang", c), code);
+        await p.reload({ waitUntil: "networkidle0" });
+        const flips = await p.$eval("svg.lucide-arrow-left", (x) => {
+          const style = getComputedStyle(x);
+          return (new DOMMatrix(style.transform).a < 0) + style.scale.startsWith("-1");
+        });
+        assert.equal(flips, 1, `${code}: flipped ${flips} times`);
+      }
+    });
+    await detail("job form says when the text is too long", "/", async (p, held) => {
+      await openJob(p);
+      await fillJob(p, "0500001234", "א".repeat(2001));
+      await sendJob(p);
+      await p.waitForFunction(() => document.querySelector("[role=dialog] [data-application-error]")?.textContent.includes("2,000"), { timeout: 5000 });
+      assert.equal(held.length, 0);
+    });
+    await detail("contact form says when the text is too long, with the location counted", "/", async (p, held) => {
+      await fillContact(p, { message: "א".repeat(1990), location: "Tel Aviv" });
+      await p.click("#stable-contact-form button[type=submit]");
+      await p.waitForFunction(() => document.querySelector("#contact-error")?.textContent.includes("2,000"), { timeout: 5000 });
+      assert.equal(held.length, 0);
+    });
+    await detail("the thank-you message follows a language switch", "/", async (p, held) => {
+      await fillContact(p);
+      await p.click("#stable-contact-form button[type=submit]");
+      await until(() => held.length === 1);
+      held[0].respond({ status: 201, contentType: "application/json", body: '{"ok":true}' });
+      await p.waitForFunction(() => document.querySelector("#contact").textContent.includes("הפנייה נשלחה בהצלחה"), { timeout: 5000 });
+      await language(p, "EN");
+      await p.waitForFunction(() => document.querySelector("#contact").textContent.includes("Your request was sent"), { timeout: 5000 });
+    });
+    assert.deepEqual(faults, [], "public page details");
+    console.log("✓ Public page details: gallery, one application at a time, long texts, foreign numbers, keyboard menu");
 
     const statementPage = await browser.newPage();
     await statementPage.setViewport({ width: 360, height: 740 });
