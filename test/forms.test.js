@@ -38,3 +38,16 @@ test("a file cannot get an access role that does not exist", async () => {
   await s.db.prepare("INSERT INTO documents(id,name,stored_name,access_role,created_at,updated_at) VALUES('d','f','f','administrator','x','x')").run();
   assert.equal((await call("administrator", "PATCH", "/documents/d", { access_role: "admin" })).status, 400);
 });
+
+test("pages name the version of their script, so a browser with the old copy loads the new one", async () => {
+  for (const [page, file] of [["/crm", "crm.js"], ["/crm", "crm.css"], ["/portal.html", "portal.js"], ["/quote.html", "quote.js"]])
+    assert.match(await (await fetch(s.base + page)).text(), new RegExp(`/${file.replace(".", "\\.")}\\?v=\\d`), `${page} ${file}`);
+});
+
+test("the anonymous email limit holds for every spelling of the address", async () => {
+  const statuses = [];
+  for (let i = 0; i < 9; i++)
+    statuses.push((await fetch(`${s.base}/api/apps/6a44dca7580bc27a93b13907/integration-endpoints/Core/${i % 2 ? "sendemail" : "SendEmail"}/`, { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": "10.7.7.7" }, body: "{}" })).status);
+  assert.equal(statuses.at(-1), 429);
+  assert.ok(statuses.slice(0, 8).every((x) => x !== 429 && x !== 404), String(statuses));
+});

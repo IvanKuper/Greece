@@ -156,3 +156,32 @@ test("payslips, invoices and quotes with Hebrew names download and carry a Hebre
   const name = (await call("hr", "GET", "/payroll/he/pdf")).headers.get("content-disposition");
   assert.equal(decodeURIComponent(name), "inline; filename*=UTF-8''payslip-2026-12-דנה-כהן.pdf");
 });
+
+test("a rejected quote that is corrected and emailed again can be signed", async () => {
+  const mailer = require("../src/mailer"),
+    real = mailer.sendQuoteEmail;
+  await db.prepare("INSERT INTO customers(id,company_name,email,created_at,updated_at) VALUES('again','Again','again@example.com','x','x')").run();
+  const q = await (await call("accountant", "POST", "/quotes", { number: "Q-AGAIN", title: "x", total: 5000, customer_id: "again" })).json(),
+    url = `/public/quotes/${q.public_token}`,
+    version = async () => (await (await s.send("GET", url)).json()).quote.version;
+  assert.equal((await s.send("POST", url + "/reject", { version: await version() })).status, 200);
+  await call("accountant", "PATCH", `/quotes/${q.id}`, { total: 4500 });
+  mailer.sendQuoteEmail = async () => ({ sent: true });
+  try {
+    assert.equal((await call("accountant", "POST", `/quotes/${q.id}/email`)).status, 200);
+    assert.equal((await db.prepare("SELECT status FROM quotes WHERE id=?").get(q.id)).status, "sent");
+    assert.equal((await s.send("POST", url + "/accept", { signed_name: "Customer", version: await version() })).status, 200);
+    await call("accountant", "POST", `/quotes/${q.id}/email`);
+    assert.equal((await db.prepare("SELECT status FROM quotes WHERE id=?").get(q.id)).status, "accepted");
+  } finally {
+    mailer.sendQuoteEmail = real;
+  }
+});
+
+test("an invoice made from a quote after midnight carries the date in Israel", async (t) => {
+  const q = await (await call("accountant", "POST", "/quotes", { number: "Q-NIGHT", title: "x", total: 1 })).json();
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-31T23:00:00Z") });
+  const { token } = await (await s.send("POST", "/auth/login", { email: s.users.accountant.email, password: require("./support").PASSWORD })).json();
+  const r = await s.send("POST", `/quotes/${q.id}/convert`, { number: "INV-NIGHT" }, token);
+  assert.equal((await r.json()).issue_date, "2027-01-01");
+});

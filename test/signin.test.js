@@ -59,3 +59,34 @@ test("live notifications arrive at once, also to a browser that accepts compress
   assert.match(Buffer.from(first?.value || "").toString(), /^event: notifications/);
   stop.abort();
 });
+
+test("switching a user off ends their sessions, and nothing renews them", async () => {
+  const r = await send("POST", "/auth/login", { email: s.users.accountant.email, password: PASSWORD }),
+    { token, csrfToken } = await r.json(),
+    cookie = r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; "),
+    refresh = async () => (await fetch(s.base + "/api/v1/auth/refresh", { method: "POST", headers: { cookie, "x-csrf-token": csrfToken } })).status;
+  assert.equal(await refresh(), 200);
+  assert.equal((await s.call("super_admin", "PATCH", `/users/${s.users.accountant.id}`, { verified: 0 })).status, 200);
+  assert.equal((await send("GET", "/auth/me", null, token)).status, 401);
+  assert.equal(await refresh(), 401);
+  assert.equal((await login("accountant"))[0], 403);
+});
+
+test("an invitation that was not accepted can be sent again, and only the newest link works", async () => {
+  const roleId = async (name) => (await db.prepare("SELECT id FROM roles WHERE name=?").get(name)).id,
+    invite = async (role, email, target) => {
+      const r = await s.call(role, "POST", "/auth/users/invite", { name: "Dana", email, role_id: await roleId(target) });
+      return [r.status, (await r.json()).developmentToken];
+    },
+    accept = async (t) => (await send("POST", "/auth/users/accept-invite", { token: t, password: "Another-password-3" })).status;
+  const [, first] = await invite("super_admin", "dana@example.com", "hr"),
+    [status, second] = await invite("super_admin", "dana@example.com", "manager");
+  assert.equal(status, 201);
+  assert.equal(await accept(first), 400);
+  assert.equal(await accept(second), 200);
+  const rows = await db.prepare("SELECT r.name role FROM users u JOIN roles r ON r.id=u.role_id WHERE u.email='dana@example.com'").all();
+  assert.deepEqual(rows, [{ role: "manager" }]);
+  assert.equal((await invite("super_admin", "dana@example.com", "hr"))[0], 409, "an active user is not invited again");
+  assert.equal((await invite("super_admin", "boss@example.com", "super_admin"))[0], 201);
+  assert.equal((await invite("administrator", "boss@example.com", "hr"))[0], 409, "only a super administrator touches that invitation");
+});

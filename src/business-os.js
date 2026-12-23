@@ -1254,8 +1254,8 @@ function businessOSRoutes(app) {
             message: "Failed to send email: " + (result.reason || "unknown error"),
           },
         });
-      if (q.status === "draft")
-        db.prepare("UPDATE quotes SET status='sent' WHERE id=? AND status='draft'").run(q.id);
+      // Also after a rejection: the customer is asked to sign again, so the page has to offer it.
+      db.prepare("UPDATE quotes SET status='sent' WHERE id=? AND status IN ('draft','rejected','expired') AND accepted_at IS NULL").run(q.id);
       audit(req, "quote.email", "quote", q.id, null, {
         number: q.number,
         to: q.email,
@@ -1287,7 +1287,7 @@ function businessOSRoutes(app) {
         invId,
         number,
         q.customer_id,
-        ts.slice(0, 10),
+        new Date(ts).toLocaleDateString("sv-SE", { timeZone: "Asia/Jerusalem" }),
         due_date || null,
         q.subtotal,
         q.vat_rate,
@@ -1926,6 +1926,7 @@ function passkeyRoutes(app) {
           )
           .get(stored.user_id),
         user = userView(row);
+      if (!user.verified) return res.status(403).json({ error: { message: "Check your email to finish setting up this account before signing in" } });
       res.json({ ...issueSession(user, req, res, true), user, verified: true });
     } catch (e) {
       next(e);

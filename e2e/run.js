@@ -1,5 +1,5 @@
 // Names of the workspace page (public/crm.js), used inside page.evaluate.
-/* global token:writable, current:writable, openModule, openForm, inputField */
+/* global token:writable, current:writable, openModule, openForm, openEdit, inputField */
 const puppeteer = require("puppeteer-core");
 const { AxePuppeteer } = require("@axe-core/puppeteer");
 const assert = require("node:assert/strict");
@@ -245,11 +245,30 @@ const clickSubmit = (page) =>
     assert.equal(amounts.vat, Math.round(1234.5 * amounts.rate) / 100);
     assert.equal(amounts.total, Math.round((1234.5 + amounts.vat) * 100) / 100);
     assert.equal(await crmPage.$$eval("#recordForm input, #recordForm select, #recordForm textarea", (f) => f.filter((x) => !x.labels.length).length), 0, "every field has a label");
+    const halfAgora = await crmPage.evaluate(() => {
+      const f = document.querySelector("#recordForm").elements;
+      f.vat_rate.value = 18;
+      f.subtotal.value = "2350.25";
+      f.subtotal.dispatchEvent(new Event("input"));
+      return [f.vat_amount.value, f.total.value];
+    });
+    assert.deepEqual(halfAgora, ["423.05", "2773.30"]);
     console.log("✓ New invoice form: VAT, agorot and labels");
+
+    // Someone marks the invoice paid while it is open here: saving the notes must not turn it back.
+    await crmPage.evaluate(() => document.querySelector("#modal").remove());
+    const openInvoice = db.prepare("SELECT id,total FROM invoices LIMIT 1").get();
+    await crmPage.evaluate((id) => openEdit(id), openInvoice.id);
+    await crmPage.waitForSelector('#recordForm [name="notes"]');
+    db.prepare("UPDATE invoices SET status='paid' WHERE id=?").run(openInvoice.id);
+    await crmPage.$eval('#recordForm [name="notes"]', (el) => (el.value = "Only the notes"));
+    await crmPage.click("#recordForm .modal-actions .btn:not(.secondary)");
+    await crmPage.waitForFunction(() => !document.querySelector("#modal"));
+    assert.deepEqual({ ...(db.prepare("SELECT status,notes,total FROM invoices WHERE id=?").get(openInvoice.id)) }, { status: "paid", notes: "Only the notes", total: openInvoice.total });
+    console.log("✓ Saving a form keeps what others changed meanwhile");
 
     // An old value that the list does not offer survives opening and saving the form.
     const kept = await crmPage.evaluate(() => {
-      document.querySelector("#modal").remove();
       current = "deals";
       const read = (html) => { const box = document.createElement("div"); box.innerHTML = html; return box.querySelector("select").value; };
       return [read(inputField("stage", "new")), read(inputField("stage", "won")), read(inputField("stage", null)), read(inputField("stage"))];
