@@ -378,6 +378,10 @@ test("only roles that may edit quotes receive a quote's signing link, and no lis
   await new Promise((r) => setTimeout(r, 200));
   // Logged before addresses were cleaned.
   await db.prepare("INSERT INTO monitoring_events(id,level,source,event_type,message,metadata,created_at) VALUES('old-link','error','api','x','x',?,'2020')").run(JSON.stringify({ path: `/api/v1/public/quotes/${q.public_token}/accept` }));
+  db.prepare("INSERT INTO monitoring_events(id,level,source,event_type,message,metadata,created_at) VALUES('old-page','warning','csp','x','x',?,'2020')").run(JSON.stringify({ documentUri: `https://x.example/quote.html?lang=he&token=${q.public_token}` }));
+  // The browser reports a blocked script with the whole address of the page.
+  for (const page of [`quote.html?token=${q.public_token}`, "portal.html?token=portal-link-secret"])
+    assert.equal((await fetch(base + "/api/csp-report", { method: "POST", headers: { "content-type": "application/json", ...from() }, body: JSON.stringify({ "csp-report": { "violated-directive": "script-src", "document-uri": "https://x.example/" + page, "source-file": "https://x.example/" + page } }) })).status, 204);
   const paths = app.router.stack
       .filter((l) => l.route?.methods.get && String(l.route.path).startsWith("/api/") && !/stream|\/public\/|\/backups\/:id/.test(l.route.path))
       .map((l) => l.route.path),
@@ -394,6 +398,14 @@ test("only roles that may edit quotes receive a quote's signing link, and no lis
       if (text.includes(q.public_token) && ![SA, AC].includes(role)) found.push(`${role} ${url} quote`);
     }
   assert.deepEqual(found, []);
+  const reports = await (await call(AD, "GET", "/monitoring_events?source=csp&limit=100")).json();
+  assert.ok(reports.data.some((x) => JSON.parse(x.metadata).documentUri === "https://x.example/quote.html?token=…"), "the page itself stays in the report");
+  // A deleted row goes into the audit log as it was.
+  for (const old of ["old-link", "old-page"]) assert.equal((await call(AD, "DELETE", `/monitoring_events/${old}`)).status, 204);
+  for (const url of ["/audit_logs?entity_type=monitoring_events", "/export/audit_logs.csv"]) {
+    const text = await (await call(AD, "GET", url)).text();
+    assert.ok(text.includes("monitoring_events.delete") && !text.includes(q.public_token), url);
+  }
   assert.ok(!(await (await call(MG, "PATCH", `/customers/${customer}`, { notes: "n" })).text()).includes("portal-link-secret"));
   const list = await (await call(AC, "GET", `/quotes?id=${q.id}`)).json();
   assert.equal(list.data[0].public_token, q.public_token, "who edits quotes still copies the link");

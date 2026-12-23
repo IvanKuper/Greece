@@ -196,8 +196,8 @@ app.post("/api/csp-report", (req, res) => {
       String(report["violated-directive"] || "unknown directive").slice(0, 500),
       JSON.stringify({
         blockedUri: report["blocked-uri"],
-        documentUri: report["document-uri"],
-        sourceFile: report["source-file"],
+        documentUri: hideLinks(report["document-uri"]),
+        sourceFile: hideLinks(report["source-file"]),
       }),
       now(),
     );

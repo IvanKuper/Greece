@@ -25,7 +25,7 @@ function permit(permission){return (req,res,next)=>{if((req.user.permissions||[]
 // No list, export or log shows these: sign-in secrets, and the links with which a customer signs a quote or opens the portal.
 const SECRET_COLUMNS=['password_hash','two_factor_secret','public_token','portal_token'];
 // The same links as part of a logged address.
-const hideLinks=text=>typeof text==='string'?text.replace(/(\/public\/(?:quotes|portal)\/)[^/"]+/gi,'$1…'):text;
+const hideLinks=text=>typeof text==='string'?text.replace(/(\/public\/(?:quotes|portal)\/|\/(?:quote|portal)(?:\.html)?\?(?:[^"#]*&)?token=)[^/"\\&#]+/gi,'$1…'):text;
 const withoutSecrets=row=>Object.fromEntries(Object.entries(row).filter(([k])=>!SECRET_COLUMNS.includes(k)));
 function audit(req,action,type,entityId,before,after){const ts=now();db.prepare('INSERT INTO audit_logs VALUES(?,?,?,?,?,?,?,?,?,?)').run(id(),req.user?.sub||null,action,type||null,entityId||null,before?JSON.stringify(before):null,after?JSON.stringify(after):null,req.ip,req.headers['user-agent']||'',ts);if(type&&entityId&&['customers','leads','deals','projects','invoices','employees','tasks'].includes(type))try{db.prepare('INSERT INTO activities(id,entity_type,entity_id,activity_type,title,description,user_id,metadata,occurred_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id(),type.replace(/s$/,''),entityId,action.split('.').pop(),action.replace('.',' '),null,req.user?.sub||null,JSON.stringify({changed_fields:after&&before?Object.keys(after).filter(k=>after[k]!==before[k]):[]}),ts,ts,ts)}catch{}}
 // The lowest role a stored file is open to. A file above the user's own rank cannot be read, changed or deleted.

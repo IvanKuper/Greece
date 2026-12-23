@@ -45,7 +45,7 @@ function cleaned(body,fields){return Object.fromEntries(fields.filter(k=>body[k]
 // A new record takes the database default for a field left blank.
 const filled=data=>Object.fromEntries(Object.entries(data).filter(([,v])=>v!==null));
 // Audit rows written before `columns` existed may still hold secrets.
-const redact=json=>{try{return JSON.stringify(withoutSecrets(JSON.parse(json)))}catch{return json}};
+const redact=json=>{try{return hideLinks(JSON.stringify(withoutSecrets(JSON.parse(json))))}catch{return json}};
 const safeRow=r=>r&&'before_data' in r?{...r,before_data:r.before_data&&redact(r.before_data),after_data:r.after_data&&redact(r.after_data)}:r&&'metadata' in r?{...r,metadata:hideLinks(r.metadata)}:r;
 // VAT follows from the amount and the rate, and the total from both, give or take the agora that rounding can cost.
 // An old record with odd amounts keeps them until someone changes one of them.
