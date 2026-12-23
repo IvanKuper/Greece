@@ -70,6 +70,21 @@ test("switching a user off ends their sessions, and nothing renews them", async 
   assert.equal((await send("GET", "/auth/me", null, token)).status, 401);
   assert.equal(await refresh(), 401);
   assert.equal((await login("accountant"))[0], 403);
+  const { id } = await db.prepare("SELECT id FROM roles WHERE name='hr'").get();
+  assert.equal((await s.call("super_admin", "POST", "/auth/users/invite", { name: "Back", email: s.users.accountant.email, role_id: id })).status, 409, "switched off is not the same as never accepted");
+});
+
+test("live notifications stop when the session is ended", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { token } = await (await send("POST", "/auth/login", { email: s.users.hr.email, password: PASSWORD })).json(),
+    r = await fetch(s.base + "/api/v1/notifications/stream", { headers: { authorization: "Bearer " + token } }),
+    reader = r.body.getReader();
+  await reader.read();
+  await db.prepare("UPDATE sessions SET revoked_at='x' WHERE user_id=?").run(s.users.hr.id);
+  await db.prepare("INSERT INTO notifications(id,user_id,type,title,message,created_at,updated_at) VALUES('late',?,'x','Late','x','x','x')").run(s.users.hr.id);
+  t.mock.timers.tick(15000);
+  const next = await Promise.race([reader.read(), new Promise((done) => setTimeout(done, 3000, { value: "still open" }).unref())]);
+  assert.equal(next.done, true);
 });
 
 test("an invitation that was not accepted can be sent again, and only the newest link works", async () => {

@@ -173,6 +173,9 @@ test("a rejected quote that is corrected and emailed again can be signed", async
     assert.equal((await s.send("POST", url + "/accept", { signed_name: "Customer", version: await version() })).status, 200);
     await call("accountant", "POST", `/quotes/${q.id}/email`);
     assert.equal((await db.prepare("SELECT status FROM quotes WHERE id=?").get(q.id)).status, "accepted");
+    const late = await (await call("accountant", "POST", "/quotes", { number: "Q-LATE", title: "x", total: 1, customer_id: "again", status: "expired", valid_until: "2020-01-01" })).json();
+    assert.equal((await call("accountant", "POST", `/quotes/${late.id}/email`)).status, 400, "nobody can sign it, so it is not sent");
+    assert.equal((await db.prepare("SELECT status FROM quotes WHERE id=?").get(late.id)).status, "expired");
   } finally {
     mailer.sendQuoteEmail = real;
   }

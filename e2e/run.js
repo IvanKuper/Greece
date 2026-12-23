@@ -1,5 +1,5 @@
 // Names of the workspace page (public/crm.js), used inside page.evaluate.
-/* global token:writable, current:writable, openModule, openForm, openEdit, inputField */
+/* global token:writable, current:writable, cache, openModule, openForm, openEdit, inputField */
 const puppeteer = require("puppeteer-core");
 const { AxePuppeteer } = require("@axe-core/puppeteer");
 const assert = require("node:assert/strict");
@@ -265,6 +265,21 @@ const clickSubmit = (page) =>
     await crmPage.click("#recordForm .modal-actions .btn:not(.secondary)");
     await crmPage.waitForFunction(() => !document.querySelector("#modal"));
     assert.deepEqual({ ...(db.prepare("SELECT status,notes,total FROM invoices WHERE id=?").get(openInvoice.id)) }, { status: "paid", notes: "Only the notes", total: openInvoice.total });
+    // The amounts of a payslip add up only together.
+    const payslip = await crmPage.evaluate(async () => {
+      current = "payroll";
+      cache.payroll = [{ id: "p", month: "2026-12", base_salary: 10000, bonuses: 0, deductions: 0, tax: 0, net_salary: 10000, status: "draft" }];
+      await openForm(cache.payroll[0]);
+      const real = window.api,
+        sent = new Promise((done) => (window.api = (url, opt) => (opt?.method === "PATCH" ? done(Object.keys(JSON.parse(opt.body)).sort()) || new Promise(() => {}) : real(url, opt))));
+      document.querySelector('#recordForm [name="base_salary"]').value = 11000;
+      document.querySelector("#recordForm .modal-actions .btn:not(.secondary)").click();
+      const fields = await sent;
+      window.api = real;
+      document.querySelector("#modal").remove();
+      return fields;
+    });
+    assert.deepEqual(payslip, ["base_salary", "bonuses", "deductions", "net_salary", "tax"]);
     console.log("✓ Saving a form keeps what others changed meanwhile");
 
     // An old value that the list does not offer survives opening and saving the form.

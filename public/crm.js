@@ -727,6 +727,7 @@ const PHRASE_HE = {
   "No results": "אין תוצאות",
   "Unknown access role": "הרשאת גישה לא מוכרת",
   "VAT must be a number between 0 and 100": "המע\"מ צריך להיות מספר בין 0 ל-100",
+  "This quote has expired. Extend its valid-until date before sending it.": "תוקף ההצעה פג. צריך להאריך את התאריך לפני השליחה.",
   "A signed quote can no longer be changed. Create a new quote instead.": "אי אפשר לשנות הצעת מחיר חתומה. צריך ליצור הצעה חדשה.",
   "Download failed": "ההורדה נכשלה",
   "Export failed": "הייצוא נכשל",
@@ -2670,7 +2671,8 @@ async function openForm(record) {
     if (record) {
       // Only what was changed here: a colleague may have marked the invoice paid while this form was open.
       const changed = (k) => JSON.stringify(data[k]) !== JSON.stringify(opened[k]),
-        amounts = ["subtotal", "vat_rate", "vat_amount", "total"],
+        // They add up only together.
+        amounts = current === "payroll" ? ["base_salary", "bonuses", "deductions", "tax", "net_salary"] : ["subtotal", "vat_rate", "vat_amount", "total"],
         amountsChanged = amounts.some(changed);
       data = Object.fromEntries(Object.entries(data).filter(([k]) => changed(k) || (amountsChanged && amounts.includes(k))));
       if (!Object.keys(data).length) return $("#modal").remove();

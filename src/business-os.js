@@ -1231,6 +1231,11 @@ function businessOSRoutes(app) {
         return res.status(400).json({
           error: { message: "This customer has no email address on file" },
         });
+      // The customer could not sign it: the page and the server refuse a quote after its date.
+      if (!q.accepted_at && q.valid_until && q.valid_until < now().slice(0, 10))
+        return res.status(400).json({
+          error: { message: "This quote has expired. Extend its valid-until date before sending it." },
+        });
       const items = db
           .prepare("SELECT * FROM quote_items WHERE quote_id=?")
           .all(q.id),
@@ -1708,6 +1713,8 @@ function businessOSRoutes(app) {
     res.setHeader("Connection", "keep-alive");
     let last = "";
     const send = () => {
+      // The stream outlives the sign-in check: end it when the session was ended.
+      if (!(db.prepare("SELECT 1 FROM sessions WHERE id=? AND revoked_at IS NULL").get(req.user.sid))) return res.end();
       const rows = db
           .prepare(
             `SELECT * FROM notifications WHERE ${OWN_NOTIFICATIONS} AND read_at IS NULL ORDER BY created_at DESC LIMIT 20`,
@@ -1721,7 +1728,7 @@ function businessOSRoutes(app) {
     };
     send();
     const timer = setInterval(send, 15000);
-    req.on("close", () => clearInterval(timer));
+    res.on("close", () => clearInterval(timer));
   });
   passkeyRoutes(app);
 }
