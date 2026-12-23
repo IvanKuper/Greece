@@ -128,6 +128,9 @@ const clickSubmit = (page) =>
       ),
       "Application was not saved",
     );
+    // "Close" used to remove <body> itself: the applicant was left on an empty page.
+    await page.evaluate(() => [...document.querySelectorAll("[role=dialog] button")].find((b) => b.textContent === "סגירה").click());
+    await page.waitForFunction(() => document.body && !document.querySelector("[role=dialog]") && document.querySelector("#jobs"), { timeout: 5000 });
     console.log("✓ Job application flow");
 
     for (const route of [
@@ -156,6 +159,105 @@ const clickSubmit = (page) =>
       await routePage.close();
     }
     console.log("✓ Public routes render and link to CRM, accessibility statement and WhatsApp");
+
+    // English and Russian: the page reads left to right, and nothing the visitor meets is left in Hebrew.
+    for (const [lang, apply, submit, sent] of [
+      ["en", "Apply Now", "Submit Application", "Application submitted successfully!"],
+      ["ru", "Откликнуться", "Отправить заявку", "Заявка успешно отправлена!"],
+    ]) {
+      const visitor = await (await browser.createBrowserContext()).newPage(),
+        replies = [];
+      await visitor.setViewport({ width: 375, height: 812 });
+      await visitor.setRequestInterception(true);
+      visitor.on("request", (r) => (r.url().endsWith("/public/applications") ? r.respond(replies.shift()) : r.continue()));
+      const press = (selector, text) =>
+        visitor.evaluate((q, t) => [...document.querySelectorAll(q)].find((b) => b.textContent.trim() === t).click(), selector, text);
+      await visitor.goto(base + "/", { waitUntil: "networkidle0" });
+      await visitor.click("[data-service=both]");
+      await visitor.click("#stable-contact-form button[type=submit]");
+      await visitor.type('[data-contact-field="location"]', "Typed before the switch");
+      await press("nav button", lang.toUpperCase());
+      await visitor.waitForFunction((l) => document.querySelector("#contact").dataset.lang === l, {}, lang);
+      assert.equal(await visitor.$eval('[data-contact-field="location"]', (x) => x.value), "Typed before the switch", "the language switch lost what was typed");
+      await visitor.click("button.fixed[aria-label]");
+      await visitor.waitForSelector(".fixed h3.font-heading");
+      // The gallery fades its old cards out.
+      await visitor.waitForFunction(() => !/[\u0590-\u05FF]/.test(document.querySelector("#projects").textContent), { timeout: 5000 });
+      const hebrew = await visitor.evaluate(() => {
+        const texts = [document.title],
+          walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        // The address and the job titles are shown as the office typed them.
+        while (walk.nextNode()) if (!walk.currentNode.parentElement.closest("script,style,#jobs,.business-info > span")) texts.push(walk.currentNode.data);
+        for (const el of document.querySelectorAll("[aria-label],[alt]")) texts.push(el.getAttribute("aria-label") || el.alt);
+        return texts.filter((t) => /[\u0590-\u05FF]/.test(t));
+      });
+      assert.deepEqual(hebrew, [], `${lang}: Hebrew left on the page`);
+      assert.equal(await visitor.$eval("#faq h2", (h) => getComputedStyle(h).direction), "ltr", `${lang} reads right to left`);
+      assert.equal(await visitor.$eval("#faq button.text-right", (b) => getComputedStyle(b).textAlign), "left", `${lang}: questions stick to the right`);
+
+      // The accessibility menu: switches with a name that say on or off; Escape closes it and focus goes back.
+      const contrast = () =>
+        visitor.$eval(".fixed button[role=switch]", (b) => b.getAttribute("aria-checked") + " " + Boolean(b.getAttribute("aria-label")));
+      assert.equal(await contrast(), "false true");
+      await visitor.click(".fixed button[role=switch]");
+      await visitor.waitForSelector(".fixed button[role=switch][aria-checked=true]");
+      await visitor.click(".fixed button[role=switch]");
+      await visitor.keyboard.press("Escape");
+      await visitor.waitForFunction(() => !document.querySelector(".fixed h3.font-heading"), { timeout: 5000 });
+      await visitor.waitForFunction(() => document.activeElement.matches("button.fixed[aria-label]"), { timeout: 5000 });
+
+      // A job application: a wrong phone is caught, a failure is said in plain words, closing keeps the page.
+      await press("#jobs button", apply);
+      await visitor.waitForSelector("[role=dialog] input");
+      const [name, phone] = await visitor.$$("[role=dialog] input");
+      await name.type("E2E Visitor");
+      await phone.type("05");
+      const refused = async (reply) => {
+        if (reply) replies.push(reply);
+        const before = await visitor.evaluate(() => document.querySelector("[data-application-error]")?.textContent || "");
+        await press("[role=dialog] button", submit);
+        await visitor.waitForFunction((old) => (document.querySelector("[data-application-error]")?.textContent || old) !== old, { timeout: 5000 }, before);
+        return visitor.$eval("[data-application-error]", (e) => e.textContent);
+      };
+      const messages = [await refused()];
+      await phone.type("00001234");
+      messages.push(await refused({ status: 429, contentType: "text/html", body: "Too many requests, please try again later." }));
+      messages.push(await refused({ status: 500, contentType: "application/json", body: '{"error":{"message":"Unexpected server error"}}' }));
+      assert.doesNotMatch(messages.join(" "), /[\u0590-\u05FF]|JSON|server/, "the applicant sees a technical or Hebrew message");
+      replies.push({ status: 201, contentType: "application/json", body: '{"ok":true}' });
+      await press("[role=dialog] button", submit);
+      await visitor.waitForFunction((t) => document.querySelector("[role=dialog]")?.innerText.includes(t), { timeout: 5000 }, sent);
+      await visitor.keyboard.press("Enter"); // focus is already on "close"
+      await visitor.waitForFunction(() => document.body && !document.querySelector("[role=dialog]") && document.querySelector("#jobs"), { timeout: 5000 });
+      await visitor.browserContext().close();
+    }
+    console.log("✓ English and Russian visitors: direction, texts, accessibility menu, job application");
+
+    // A link such as /#faq from another page: it lands on the section, also when the job list above it comes late.
+    const keys = await (await browser.createBrowserContext()).newPage();
+    await keys.setRequestInterception(true);
+    keys.on("request", (r) => (r.url().includes("/public/jobs") ? setTimeout(() => r.continue(), 1500) : r.continue()));
+    await keys.goto(base + "/#faq", { waitUntil: "networkidle0" });
+    await keys.waitForFunction(() => scrollY > 100 && Math.abs(document.querySelector("#faq").getBoundingClientRect().top) < 120, { timeout: 5000 });
+
+    // Keyboard only: a gallery card opens with Enter and Escape brings the visitor back to it; Escape closes the side menu.
+    await keys.focus("#projects div.cursor-pointer[tabindex='0']");
+    await keys.keyboard.press("Enter");
+    await keys.waitForSelector('.fixed.z-50 button[aria-label="סגור"]');
+    await keys.waitForFunction(() => document.activeElement.closest(".fixed.z-50"), { timeout: 5000 });
+    await keys.keyboard.press("Escape");
+    await keys.waitForFunction(() => !document.querySelector(".fixed.inset-0.z-50") && document.activeElement.closest("#projects"), { timeout: 5000 });
+    await keys.evaluate(() => scrollTo(0, 0));
+    await keys.click("nav.fixed button");
+    await keys.waitForSelector("aside.fixed");
+    await keys.waitForFunction(() => document.activeElement.closest("aside"), { timeout: 5000 });
+    await keys.keyboard.press("Escape");
+    await keys.waitForFunction(() => !document.querySelector("aside.fixed"), { timeout: 5000 });
+
+    await keys.goto(base + "/no-such-page", { waitUntil: "networkidle0" });
+    assert.match(await keys.$eval("#root", (r) => r.innerText), /העמוד לא נמצא/, "the not-found page is not in Hebrew");
+    await keys.browserContext().close();
+    console.log("✓ Section links from other pages, keyboard use of the gallery and menus, Hebrew not-found page");
 
     const statementPage = await browser.newPage();
     await statementPage.setViewport({ width: 360, height: 740 });

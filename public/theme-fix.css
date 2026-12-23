@@ -226,6 +226,31 @@ select:focus-visible {
   }
 }
 
+/* English and Russian read left to right. The app sets dir="ltr" on <body>, but its stylesheet forces
+   rtl there, so full stops and question marks jumped to the start of every sentence. */
+body[dir="ltr"] {
+  direction: ltr;
+}
+/* What was drawn for Hebrew only: the dark side of the hero sits under the text, its photos on the
+   other side, "next" arrows point forward, and the accessibility switches slide the other way. */
+body[dir="ltr"] #hero .bg-gradient-to-l,
+body[dir="ltr"] svg.lucide-arrow-left {
+  scale: -1 1;
+}
+body[dir="ltr"] #faq .text-right {
+  text-align: left;
+}
+body[dir="ltr"] #hero .left-\[6\%\] {
+  left: auto;
+  right: 6%;
+}
+body[dir="ltr"] button.w-11 > .-translate-x-5 {
+  --tw-translate-x: 1.25rem;
+}
+body[dir="ltr"] button.w-11 > .-translate-x-0\.5 {
+  --tw-translate-x: 0.125rem;
+}
+
 /* Decorative blobs can push the mobile home page 16px wider than the screen. */
 html,
 body {
