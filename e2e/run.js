@@ -1,5 +1,5 @@
 // Names of the workspace page (public/crm.js), used inside page.evaluate.
-/* global token:writable, current:writable, mailStatus:writable, cache, openModule, openForm, openEdit, inputField */
+/* global token:writable, current:writable, mailStatus:writable, cache, openModule, openForm, openEdit, removeRecord, goToSearchResult, customer360, promptForm, inputField */
 const puppeteer = require("puppeteer-core");
 const { AxePuppeteer } = require("@axe-core/puppeteer");
 const assert = require("node:assert/strict");
@@ -251,6 +251,135 @@ const clickSubmit = (page) =>
     crmPage.off("request", holdMailCheck);
     await crmPage.setRequestInterception(false);
     console.log("✓ The dashboard does not wait for the mail check");
+
+    // Someone clicks on before the server answered: the late answer, a form or a question must stay with its own screen.
+    const held = [],
+      seen = {},
+      pause = (ms) => new Promise((done) => setTimeout(done, ms));
+    let hold = () => false;
+    const holdRequest = (request) => (hold(request) ? held.push(request) : request.continue());
+    await crmPage.setRequestInterception(true);
+    crmPage.on("request", holdRequest);
+    const go = async (module) => {
+      await crmPage.evaluate((m) => { openModule(m); }, module);
+      if (!hold({ url: () => `/${module}?`, method: () => "GET" })) await crmPage.waitForSelector("#content table");
+    };
+    const waiting = async () => {
+      for (let i = 0; !held.length; i++) {
+        assert.ok(i < 100, "no request within 5 seconds: " + hold);
+        await pause(50);
+      }
+    };
+    const answer = async (status, body) => {
+      await waiting();
+      hold = () => false;
+      const request = held.shift();
+      await request.respond({ status, contentType: "application/json", body: JSON.stringify(body) });
+      await pause(300);
+      return new URL(request.url()).pathname.split("/")[3];
+    };
+    const closeForms = () => crmPage.evaluate(() => { while (document.querySelector("#modal")) document.querySelector("#modal .icon-btn").click(); });
+    const heading = () => crmPage.$eval("#content", (c) => c.querySelector("h1")?.textContent || c.textContent);
+    const late = { data: [{ id: "late", company_name: "Late" }], pagination: { total: 1, page: 1, pages: 1 } };
+
+    hold = (r) => r.url().includes("/customers?");
+    await go("customers");
+    await waiting();
+    await go("invoices");
+    await answer(200, late);
+    seen.lateTable = await heading();
+    seen.lateRows = await crmPage.evaluate(() => cache.invoices.some((r) => r.id === "late"));
+
+    hold = (r) => r.url().includes("/customers?");
+    await go("customers");
+    await waiting();
+    await go("invoices");
+    await crmPage.evaluate("page = 3");
+    await answer(200, { data: [], pagination: { total: 1, page: 2, pages: 1 } });
+    seen.page = await crmPage.evaluate("page");
+
+    hold = (r) => r.url().includes("/customers?");
+    await go("customers");
+    await waiting();
+    await go("invoices");
+    await answer(500, {});
+    seen.lateError = await heading();
+
+    // Until the new screen arrives, the buttons of the old one would act under the new screen's name.
+    hold = (r) => r.url().includes("/business-settings");
+    await crmPage.evaluate(() => { openModule("settings"); });
+    seen.oldButtons = (await crmPage.$$("#content button")).length;
+    await answer(200, { company_name: "X" });
+    seen.ownAnswer = (await crmPage.$$("#content button")).length;
+
+    // A form stays open with what was typed, and is saved to the list it was opened from.
+    await go("customers");
+    await crmPage.evaluate(() => openForm(null));
+    await crmPage.type('#recordForm [name="company_name"]', "Kept");
+    await crmPage.type('#recordForm [name="phone"]', "0501234567");
+    await go("invoices");
+    await crmPage.evaluate(() => openForm({ id: "second", number: "2" }));
+    seen.forms = (await crmPage.$$("#recordForm")).length;
+    seen.typed = await crmPage.$eval('#recordForm [name="company_name"]', (f) => f.value);
+    hold = (r) => r.method() !== "GET";
+    await crmPage.$eval("#recordForm", (f) => f.requestSubmit());
+    await waiting();
+    await closeForms();
+    await crmPage.evaluate(() => openForm({ id: "second", number: "2" }));
+    seen.savedTo = await answer(201, {});
+    seen.nextForm = (await crmPage.$$("#recordForm")).length;
+    await closeForms();
+
+    await go("customers");
+    await crmPage.evaluate(() => { removeRecord("none"); });
+    await go("invoices");
+    hold = (r) => r.method() === "DELETE";
+    await crmPage.click("#confirmOk");
+    seen.deletedFrom = await answer(200, {});
+
+    await go("customers");
+    await crmPage.evaluate("selectedIds.add('none'); bulkDelete(); 0");
+    await go("invoices");
+    hold = (r) => r.method() === "DELETE";
+    await crmPage.click("#confirmOk");
+    seen.bulkDeletedFrom = await answer(200, {});
+
+    // The list is refreshed after a delete, but not on top of the customer opened meanwhile.
+    await go("customers");
+    await crmPage.evaluate(() => { removeRecord("none"); });
+    hold = (r) => r.method() === "DELETE";
+    await crmPage.click("#confirmOk");
+    await waiting();
+    const opened = await crmPage.evaluate(() => { customer360(cache.customers[0].id); return cache.customers[0].company_name; });
+    await crmPage.waitForSelector("#aiSummaryArea");
+    await answer(200, {});
+    seen.staysOnCustomer = (await heading()) === opened;
+
+    // The question on top answers for itself, not for the one below it.
+    await crmPage.evaluate(() => {
+      promptForm("First", [{ name: "a", label: "A" }]);
+      promptForm("Second", [{ name: "b", label: "B" }]);
+    });
+    await crmPage.$$eval("#promptCancel", (b) => b.at(-1).click());
+    seen.questionLeft = await crmPage.$$eval("#promptModal h2", (h) => h.map((x) => x.textContent).join());
+    await crmPage.$$eval("#promptCancel", (b) => b[0].click());
+
+    // A search result opens its record only while its own screen is shown.
+    hold = (r) => r.url().includes("/tasks?id=");
+    await crmPage.evaluate(() => { goToSearchResult("tasks", "late"); });
+    await waiting();
+    await go("invoices");
+    await answer(200, { data: [{ id: "late", title: "Late" }] });
+    seen.lateForm = (await crmPage.$$("#recordForm")).length;
+    await closeForms();
+    crmPage.off("request", holdRequest);
+    await crmPage.setRequestInterception(false);
+    assert.deepEqual(seen, {
+      lateTable: "Invoices", lateRows: false, lateError: "Invoices", page: 3, oldButtons: 0, ownAnswer: 1,
+      forms: 1, typed: "Kept", savedTo: "customers", nextForm: 1, deletedFrom: "customers", bulkDeletedFrom: "customers",
+      staysOnCustomer: true, questionLeft: "First", lateForm: 0,
+    });
+    console.log("✓ A late answer, form or question stays with its own screen");
 
     // After 15 minutes the token is no longer accepted: the next call renews it and the screen still loads.
     await crmPage.evaluate(() => {
