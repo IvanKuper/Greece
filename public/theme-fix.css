@@ -226,6 +226,56 @@ select:focus-visible {
   }
 }
 
+/* English and Russian read left to right. The app sets dir="ltr" on <body>, but its stylesheet forces
+   rtl there, so full stops and question marks jumped to the start of every sentence. */
+body[dir="ltr"] {
+  direction: ltr;
+}
+/* What was drawn for Hebrew only: the dark side of the hero sits under the text, its photos on the
+   other side, "next" arrows point forward, and the accessibility switches slide the other way. */
+body[dir="ltr"] #hero .bg-gradient-to-l,
+body[dir="ltr"] svg.lucide-arrow-left:not(.rotate-180) {
+  scale: -1 1;
+}
+body[dir="ltr"] #faq .text-right {
+  text-align: left;
+}
+body[dir="ltr"] #hero .left-\[6\%\] {
+  left: auto;
+  right: 6%;
+}
+body[dir="ltr"] button.w-11 > .-translate-x-5 {
+  --tw-translate-x: 1.25rem;
+}
+body[dir="ltr"] button.w-11 > .-translate-x-0\.5 {
+  --tw-translate-x: 0.125rem;
+}
+
+/* The answer to a job application whose pop-up was already closed. */
+.application-notice {
+  position: fixed;
+  inset-inline: 16px;
+  top: 16px;
+  z-index: 60;
+  max-width: 480px;
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border: 1px solid #c87941;
+  border-radius: 12px;
+  background: #14181f;
+  color: #fff;
+  pointer-events: auto;
+}
+.application-notice button {
+  min-width: 44px;
+  min-height: 44px;
+  font-size: 24px;
+}
+
 /* Decorative blobs can push the mobile home page 16px wider than the screen. */
 html,
 body {
