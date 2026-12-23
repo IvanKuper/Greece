@@ -9,7 +9,7 @@ const cookieParser = require("cookie-parser");
 const { rateLimit } = require("express-rate-limit");
 const crypto = require("crypto");
 const { db, id, now } = require("./db");
-const { authRoutes } = require("./auth");
+const { authRoutes, hideLinks } = require("./auth");
 const { apiRoutes } = require("./api");
 const mailer = require("./mailer");
 const push = require("./push");
@@ -17,6 +17,11 @@ const { businessOSRoutes } = require("./business-os");
 const app = express();
 app.set("trust proxy", 1);
 app.disable("x-powered-by");
+// This is the portfolio demo: search engines should list only the real business site.
+app.use((req, res, next) => {
+  res.setHeader("X-Robots-Tag", "noindex");
+  next();
+});
 if (process.env.NODE_ENV === "production") {
   app.use((req, res, next) => {
     if (req.secure || req.get("x-forwarded-proto") === "https") return next();
@@ -67,6 +72,7 @@ const loginLimiter = rateLimit({
   limit: 12,
   skipSuccessfulRequests: true,
 });
+app.use("/api/v1/auth/passkeys/register/options", loginLimiter);
 const publicFormLimiter = rateLimit({
   windowMs: 10 * 60000,
   limit: 8,
@@ -76,7 +82,6 @@ const publicFormLimiter = rateLimit({
 // Anonymous endpoints that trigger outgoing email: one small bucket each.
 const mailLimiter = () => rateLimit({ windowMs: 10 * 60000, limit: 8, standardHeaders: "draft-8", legacyHeaders: false });
 app.use("/api/v1/auth/password/forgot", mailLimiter());
-app.use(/^\/api\/apps\/[^/]+\/integration-endpoints\/Core\/SendEmail$/, mailLimiter());
 const isHoneypotFilled = (req) => Boolean(String(req.body.website || "").trim());
 app.use("/api", limiter);
 app.use((req, res, next) => {
@@ -191,8 +196,8 @@ app.post("/api/csp-report", (req, res) => {
       String(report["violated-directive"] || "unknown directive").slice(0, 500),
       JSON.stringify({
         blockedUri: report["blocked-uri"],
-        documentUri: report["document-uri"],
-        sourceFile: report["source-file"],
+        documentUri: hideLinks(report["document-uri"]),
+        sourceFile: hideLinks(report["source-file"]),
       }),
       now(),
     );
@@ -304,6 +309,7 @@ app.post(`/api/apps/${BID}/entities/:entity`, (req, res) => {
 });
 app.post(
   `/api/apps/${BID}/integration-endpoints/Core/SendEmail`,
+  mailLimiter(),
   async (req, res) => {
     try {
       const result = await mailer.sendRaw({
@@ -387,7 +393,8 @@ app.use(
         res.setHeader("Cache-Control", "public,max-age=31536000,immutable");
       else if (/.(webp|png|jpe?g|svg)$/.test(file) && process.env.NODE_ENV === "production")
         res.setHeader("Cache-Control", "public,max-age=2592000");
-      else if (file.endsWith(".html") || path.basename(file) === "sw.js")
+      // Unversioned scripts and styles too, so a fix reaches returning visitors at once.
+      else if (/\.(html|js|css)$/.test(file))
         res.setHeader("Cache-Control", "no-cache");
     },
   }),
@@ -497,7 +504,26 @@ app.use((req, res) => {
   res.setHeader("Cache-Control", "no-store");
   res.type("html").send(html);
 });
+// What the person can fix comes back in plain words instead of "Unexpected server error".
+const DB_PROBLEMS = {
+  SQLITE_CONSTRAINT_UNIQUE: [409, "This number or value is already in use"],
+  SQLITE_CONSTRAINT_NOTNULL: [400, "A required field is missing"],
+};
+const personError = (err, req) => {
+  if (err.code === "SQLITE_CONSTRAINT_FOREIGNKEY")
+    return req.method === "DELETE"
+      ? [409, "Other records use this one, so it cannot be deleted"]
+      : [400, "A linked record was not found"];
+  if (DB_PROBLEMS[err.code]) return DB_PROBLEMS[err.code];
+  return err.expose && err.status < 500 ? [err.status, err.message] : null;
+};
 app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const known = personError(err, req);
+  // SQLite names the column only in the text: "NOT NULL constraint failed: invoices.number".
+  const answer = () => res.status(known[0]).json({ error: { message: known[1], field: /constraint failed: \w+\.(\w+)$/.exec(err.message)?.[1] } });
+  // Whoever is signed in reads the message and corrects the form; a visitor's lost request must show in Monitoring too.
+  if (known && (req.user || err.expose)) return answer();
   console.error(err);
   try {
     db.prepare(
@@ -509,12 +535,13 @@ app.use((err, req, res, next) => {
       "unhandled_error",
       String(err.message || err).slice(0, 1000),
       JSON.stringify({
-        path: req.path,
+        path: hideLinks(req.path),
         request_id: res.getHeader("X-Request-Id"),
       }),
       now(),
     );
   } catch {}
+  if (known) return answer();
   res
     .status(500)
     .json({

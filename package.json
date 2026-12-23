@@ -19,6 +19,7 @@
     "@simplewebauthn/server": "^13.3.2",
     "bcryptjs": "^3.0.2",
     "better-sqlite3": "^12.11.1",
+    "bidi-js": "^1.1.0",
     "compression": "^1.8.1",
     "cookie-parser": "^1.4.7",
     "dotenv": "^18.0.10",
@@ -52,6 +53,7 @@
     },
     "@eslint/config-array": {
       "minimatch": "11.0.8"
-    }
+    },
+    "unzipper": "0.12.5"
   }
 }

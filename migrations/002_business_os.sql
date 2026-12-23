@@ -26,7 +26,7 @@ INSERT OR IGNORE INTO business_settings(key,value,category,updated_at) VALUES
 ('email','greece.maintenance.servicese.ltd@gmail.com','contact',datetime('now')),
 ('address','Bar Kochva 4, Bnei Brak, Israel','contact',datetime('now')),
 ('hours','Sun-Thu 08:00-18:00','contact',datetime('now')),
-('vat_rate','17','finance',datetime('now')),
+('vat_rate','18','finance',datetime('now')),
 ('currency','ILS','finance',datetime('now')),
 ('invoice_prefix','GR-INV','finance',datetime('now')),
 ('lead_sla_hours','4','crm',datetime('now')),

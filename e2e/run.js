@@ -1,9 +1,28 @@
+// Names of the workspace page (public/crm.js), used inside page.evaluate.
+/* global token:writable, current:writable, cache, openModule, openForm, openEdit, inputField */
 const puppeteer = require("puppeteer-core");
 const { AxePuppeteer } = require("@axe-core/puppeteer");
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const { db } = require("../src/db");
 
 const base = process.env.E2E_BASE_URL || "http://localhost:3000";
+
+// The six digits an authenticator app shows for this secret (base32 of "Hello!" and four more bytes) right now.
+const TOTP_SECRET = "JBSWY3DPEHPK3PXP";
+function totpCode() {
+  const step = Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const mac = crypto.createHmac("sha1", Buffer.from("48656c6c6f21deadbeef", "hex")).update(step).digest(),
+    at = mac[mac.length - 1] & 15;
+  return String((mac.readUInt32BE(at) & 0x7fffffff) % 1000000).padStart(6, "0");
+}
+const signIn = async (page) => {
+  await page.waitForSelector('#loginForm button[type="submit"]');
+  await page.type('#loginForm input[name="email"]', "admin@greece.co.il");
+  await page.type('#loginForm input[name="password"]', "Admin123!");
+  await page.click('#loginForm button[type="submit"]');
+};
 
 const clickSubmit = (page) =>
   page.click('#stable-contact-form button[type="submit"]');
@@ -191,10 +210,7 @@ const clickSubmit = (page) =>
       crmErrors = [];
     crmPage.on("pageerror", (error) => crmErrors.push(error.message));
     await crmPage.goto(base + "/crm", { waitUntil: "networkidle0" });
-    await crmPage.waitForSelector('#loginForm button[type="submit"]');
-    await crmPage.type('#loginForm input[name="email"]', "admin@greece.co.il");
-    await crmPage.type('#loginForm input[name="password"]', "Admin123!");
-    await crmPage.click('#loginForm button[type="submit"]');
+    await signIn(crmPage);
     await crmPage.waitForFunction(() =>
       document.body.textContent.includes("Executive overview"),
     );
@@ -205,10 +221,119 @@ const clickSubmit = (page) =>
       0,
       "CRM has critical accessibility violations",
     );
+    console.log("✓ CRM login and authenticated dashboard");
+
+    // After 15 minutes the token is no longer accepted: the next call renews it and the screen still loads.
+    await crmPage.evaluate(() => {
+      token = localStorage.accessToken = "expired";
+      openModule("invoices");
+    });
+    await crmPage.waitForSelector("#content table");
+    assert.notEqual(await crmPage.evaluate(() => localStorage.accessToken), "expired");
+    console.log("✓ An expired sign-in is renewed");
+
+    // A double click opens one form, not an empty second one on top.
+    await crmPage.evaluate(() => Promise.all([openForm(null), openForm(null)]));
+    await crmPage.waitForSelector('#recordForm [name="subtotal"]');
+    assert.equal((await crmPage.$$("#recordForm")).length, 1);
+    await crmPage.type('#recordForm [name="subtotal"]', "1234.5");
+    const amounts = await crmPage.evaluate(() => {
+      const f = document.querySelector("#recordForm").elements;
+      return { rate: Number(f.vat_rate.value), vat: Number(f.vat_amount.value), total: Number(f.total.value), valid: f.subtotal.checkValidity(), dated: Boolean(f.issue_date.value) };
+    });
+    assert.ok(amounts.rate > 0 && amounts.valid && amounts.dated, "a new invoice starts with VAT and a date and takes agorot");
+    assert.equal(amounts.vat, Math.round(1234.5 * amounts.rate) / 100);
+    assert.equal(amounts.total, Math.round((1234.5 + amounts.vat) * 100) / 100);
+    assert.equal(await crmPage.$$eval("#recordForm input, #recordForm select, #recordForm textarea", (f) => f.filter((x) => !x.labels.length).length), 0, "every field has a label");
+    const halfAgora = await crmPage.evaluate(() => {
+      const f = document.querySelector("#recordForm").elements;
+      f.vat_rate.value = 18;
+      f.subtotal.value = "2350.25";
+      f.subtotal.dispatchEvent(new Event("input"));
+      return [f.vat_amount.value, f.total.value];
+    });
+    assert.deepEqual(halfAgora, ["423.05", "2773.30"]);
+    console.log("✓ New invoice form: VAT, agorot and labels");
+
+    // Someone marks the invoice paid while it is open here: saving the notes must not turn it back.
+    await crmPage.evaluate(() => document.querySelector("#modal").remove());
+    const openInvoice = db.prepare("SELECT id,total FROM invoices LIMIT 1").get();
+    await crmPage.evaluate((id) => openEdit(id), openInvoice.id);
+    await crmPage.waitForSelector('#recordForm [name="notes"]');
+    db.prepare("UPDATE invoices SET status='paid' WHERE id=?").run(openInvoice.id);
+    await crmPage.$eval('#recordForm [name="notes"]', (el) => (el.value = "Only the notes"));
+    await crmPage.click("#recordForm .modal-actions .btn:not(.secondary)");
+    await crmPage.waitForFunction(() => !document.querySelector("#modal"));
+    assert.deepEqual({ ...(db.prepare("SELECT status,notes,total FROM invoices WHERE id=?").get(openInvoice.id)) }, { status: "paid", notes: "Only the notes", total: openInvoice.total });
+    // The amounts of a payslip add up only together.
+    const payslip = await crmPage.evaluate(async () => {
+      current = "payroll";
+      cache.payroll = [{ id: "p", month: "2026-12", base_salary: 10000, bonuses: 0, deductions: 0, tax: 0, net_salary: 10000, status: "draft" }];
+      await openForm(cache.payroll[0]);
+      const real = window.api,
+        sent = new Promise((done) => (window.api = (url, opt) => (opt?.method === "PATCH" ? done(Object.keys(JSON.parse(opt.body)).sort()) || new Promise(() => {}) : real(url, opt))));
+      document.querySelector('#recordForm [name="base_salary"]').value = 11000;
+      document.querySelector("#recordForm .modal-actions .btn:not(.secondary)").click();
+      const fields = await sent;
+      window.api = real;
+      document.querySelector("#modal").remove();
+      return fields;
+    });
+    assert.deepEqual(payslip, ["base_salary", "bonuses", "deductions", "net_salary", "tax"]);
+    console.log("✓ Saving a form keeps what others changed meanwhile");
+
+    // An old value that the list does not offer survives opening and saving the form.
+    const kept = await crmPage.evaluate(() => {
+      current = "deals";
+      const read = (html) => { const box = document.createElement("div"); box.innerHTML = html; return box.querySelector("select").value; };
+      return [read(inputField("stage", "new")), read(inputField("stage", "won")), read(inputField("stage", null)), read(inputField("stage"))];
+    });
+    assert.deepEqual(kept, ["new", "won", "", "qualification"]);
     assert.deepEqual(crmErrors, [], "CRM emitted browser errors");
     await crmPage.close();
-    console.log("✓ CRM login and authenticated dashboard");
+    console.log("✓ Editing keeps values that are not in a list");
+
+    db.prepare("UPDATE users SET two_factor_enabled=1,two_factor_secret=? WHERE email=?").run(TOTP_SECRET, "admin@greece.co.il");
+    const context = await browser.createBrowserContext(),
+      codePage = await context.newPage();
+    await codePage.goto(base + "/crm#reset=already-used", { waitUntil: "networkidle0" });
+    await codePage.click("#pwCancel");
+    await signIn(codePage);
+    await codePage.waitForSelector('#promptFormEl [name="code"]');
+    await codePage.type('#promptFormEl [name="code"]', totpCode());
+    await codePage.click("#promptFormEl .btn:not(.secondary)");
+    await codePage.waitForFunction(() => document.querySelector("#content .kpis"));
+    await context.close();
+    console.log("✓ Sign-in with a two-factor code, also from a reset link");
+
+    // What a customer sees on a phone: the portal, and a quote whose price changes while it is open.
+    const stamp = new Date().toISOString(),
+      customer = db.prepare("SELECT id FROM customers LIMIT 1").get(),
+      quotePage = await browser.newPage();
+    db.prepare("UPDATE customers SET portal_token='e2e-portal' WHERE id=?").run(customer.id);
+    db.prepare("INSERT INTO quotes(id,number,title,customer_id,status,subtotal,vat_rate,vat_amount,total,public_token,created_at,updated_at) VALUES('e2e-quote','Q-E2E','ניקיון משרדים',?,'sent',100,18,18,118,'e2e-token',?,?)").run(customer.id, stamp, stamp);
+    await quotePage.setViewport({ width: 390, height: 844 });
+    for (const url of ["/portal.html?token=e2e-portal", "/quote.html?token=e2e-token"]) {
+      await quotePage.goto(base + url, { waitUntil: "networkidle0" });
+      if (url.startsWith("/portal")) await quotePage.click("#newRequestBtn");
+      assert.ok(await quotePage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), url + " fits a phone");
+      const found = (await new AxePuppeteer(quotePage).analyze()).violations.filter((v) => ["critical", "serious"].includes(v.impact));
+      assert.deepEqual(found.map((v) => v.id + " " + v.nodes[0].target), [], url);
+    }
+    db.prepare("UPDATE quotes SET subtotal=1000,vat_amount=180,total=1180,updated_at='changed' WHERE id='e2e-quote'").run();
+    await quotePage.type("#signedName", "Customer");
+    await quotePage.click("#acceptBtn");
+    await quotePage.waitForFunction(() => document.querySelector("#error")?.textContent.includes("עודכנה"));
+    assert.match(await quotePage.$eval(".grand", (e) => e.textContent), /1,180/);
+    await quotePage.type("#signedName", "Customer");
+    await quotePage.click("#acceptBtn");
+    await quotePage.waitForFunction(() => document.querySelector(".badge.accepted"));
+    await quotePage.close();
+    console.log("✓ Customer portal and quote signing on a phone");
   } finally {
+    db.prepare("DELETE FROM quotes WHERE id='e2e-quote'").run();
+    db.prepare("UPDATE customers SET portal_token=NULL WHERE portal_token='e2e-portal'").run();
+    db.prepare("UPDATE users SET two_factor_enabled=0,two_factor_secret=NULL WHERE email=? AND two_factor_secret=?").run("admin@greece.co.il", TOTP_SECRET);
     db.prepare("DELETE FROM leads WHERE email=?").run(
       "e2e-contact@example.com",
     );

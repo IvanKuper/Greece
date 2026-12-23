@@ -1,8 +1,9 @@
 const params = new URLSearchParams(location.search);
       const token = params.get("token");
+      let version;
       const app = document.getElementById("app");
       const money = (v) =>
-        new Intl.NumberFormat("he-IL", { style: "currency", currency: "ILS", maximumFractionDigits: 0 }).format(Number(v || 0));
+        new Intl.NumberFormat("he-IL", { style: "currency", currency: "ILS", minimumFractionDigits: Number(v || 0) % 1 ? 2 : 0, maximumFractionDigits: 2 }).format(Number(v || 0));
       const esc = (v) =>
         String(v ?? "").replace(/[&<>'"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[c]);
       const STATUS_HE = { draft: "טיוטה", sent: "נשלח", accepted: "אושר", rejected: "נדחה", expired: "פג תוקף", converted: "הומר לחשבונית" };
@@ -14,6 +15,7 @@ const params = new URLSearchParams(location.search);
         }
         try {
           const r = await fetch(`/api/v1/public/quotes/${encodeURIComponent(token)}`);
+          if (r.status !== 404 && !r.ok) throw new Error();
           if (!r.ok) {
             app.innerHTML = '<div class="state-icon">🔍</div><h1>הצעת המחיר לא נמצאה</h1><p class="muted">ייתכן שהקישור שגוי או שפג תוקפו.</p>';
             return;
@@ -34,6 +36,7 @@ const params = new URLSearchParams(location.search);
       }
 
       function render({ quote: q, items, company }) {
+        version = q.version;
         const expired = q.valid_until && q.valid_until < new Date().toISOString().slice(0, 10) && !q.accepted_at && q.status !== "converted";
         app.innerHTML = `
           <div>
@@ -65,7 +68,7 @@ const params = new URLSearchParams(location.search);
           area.innerHTML = `
             <div class="field">
               <label for="signedName">הקלידו את שמכם המלא כדי לאשר</label>
-              <input id="signedName" type="text" autocomplete="name" />
+              <input id="signedName" type="text" autocomplete="name" maxlength="200" />
             </div>
             <div id="error"></div>
             <div class="actions">
@@ -76,6 +79,14 @@ const params = new URLSearchParams(location.search);
           document.getElementById("acceptBtn").onclick = accept;
           document.getElementById("rejectBtn").onclick = reject;
         }
+      }
+
+      // Changed, expired or signed meanwhile: show the quote as it is now. On a busy or broken server the form stays.
+      async function showResult(r) {
+        if (r.status === 429 || r.status >= 500) throw new Error();
+        await load();
+        const error = document.getElementById("error");
+        if (!r.ok && error) error.textContent = r.status === 409 ? "ההצעה עודכנה אחרי שפתחתם אותה. בדקו את הפרטים והסכום ובחרו שוב." : "שגיאה, נסו שוב";
       }
 
       async function accept() {
@@ -92,13 +103,11 @@ const params = new URLSearchParams(location.search);
           const r = await fetch(`/api/v1/public/quotes/${encodeURIComponent(token)}/accept`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ signed_name: name }),
+            body: JSON.stringify({ signed_name: name, version }),
           });
-          const j = await r.json();
-          if (!r.ok) throw new Error(j.error?.message || "שגיאה");
-          load();
-        } catch (e) {
-          errEl.textContent = e.message;
+          await showResult(r);
+        } catch {
+          errEl.textContent = "שגיאה, נסו שוב";
           acceptBtn.disabled = rejectBtn.disabled = false;
         }
       }
@@ -108,9 +117,12 @@ const params = new URLSearchParams(location.search);
           rejectBtn = document.getElementById("rejectBtn");
         acceptBtn.disabled = rejectBtn.disabled = true;
         try {
-          const r = await fetch(`/api/v1/public/quotes/${encodeURIComponent(token)}/reject`, { method: "POST" });
-          if (!r.ok) throw new Error();
-          load();
+          const r = await fetch(`/api/v1/public/quotes/${encodeURIComponent(token)}/reject`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ version }),
+          });
+          await showResult(r);
         } catch {
           document.getElementById("error").textContent = "שגיאה, נסו שוב";
           acceptBtn.disabled = rejectBtn.disabled = false;
