@@ -1301,11 +1301,23 @@ function appView() {
   render();
   maybeStartTour();
 }
+// Every screen gets its own page area, so an answer or an error that comes after the user moved on lands nowhere.
+function newScreen() {
+  const old = $("#content"),
+    el = old.cloneNode(false);
+  // A refresh keeps the screen in view while it loads. Buttons of another screen must not stay: they act on the current list.
+  if (old.dataset.screen === current) el.append(...old.childNodes);
+  else el.innerHTML = skeletonTableView();
+  el.dataset.screen = current;
+  old.replaceWith(el);
+  return el;
+}
 async function render() {
   history.replaceState({}, "", `/crm#${current}`);
   $$("[data-module]").forEach((b) =>
     b.classList.toggle("active", b.dataset.module === current),
   );
+  newScreen();
   if (current === "dashboard") return dashboard();
   if (modules[current].pipeline) return pipeline();
   if (modules[current].special) return specialView(modules[current].special);
@@ -1593,8 +1605,10 @@ async function revokeSession(id) {
   }
 }
 async function setup2FA() {
+  const module = current;
   try {
     const x = await api("/auth/2fa/setup", { method: "POST", body: "{}" });
+    if (current !== module) return;
     const data = await promptForm(
       tr("Enable two-factor authentication"),
       [{ name: "code", label: tr("6-digit code"), required: true }],
@@ -1759,7 +1773,7 @@ async function editSetting(key) {
   }
 }
 async function customer360(customerId) {
-  const el = $("#content");
+  const el = newScreen();
   el.innerHTML = skeleton360();
   try {
     const x = await api(`/customers/${customerId}/360`),
@@ -1813,7 +1827,7 @@ async function customer360(customerId) {
   }
 }
 async function employee360(employeeId) {
-  const el = $("#content");
+  const el = newScreen();
   el.innerHTML = skeleton360();
   try {
     const x = await api(`/employees/${employeeId}/360`),
@@ -1849,6 +1863,7 @@ function miniRows(rows, main, detail) {
   );
 }
 async function addCustomerContact(customerId) {
+  const el = $("#content");
   const data = await promptForm(
     tr("Add contact"),
     [
@@ -1869,7 +1884,7 @@ async function addCustomerContact(customerId) {
       }),
     });
     toast(tr("Contact added"));
-    customer360(customerId);
+    if (el.isConnected) customer360(customerId);
   } catch (e) {
     toast(e.message);
   }
@@ -1905,6 +1920,7 @@ async function sendWhatsApp(customerId, phone) {
   }
 }
 function openFileUpload() {
+  if ($("#modal")) return;
   document.body.insertAdjacentHTML(
     "beforeend",
     `<div class="modal-backdrop" id="modal"><form class="modal" id="fileForm"><div class="card-head"><div><span class="eyebrow">${tr("Secure storage")}</span><h2>${tr("Upload a file")}</h2></div><button type="button" class="icon-btn" aria-label="${tr("Close")}" onclick="$('#modal').remove()">×</button></div><div class="field"><label for="secureFile">${tr("File (PDF, image, text, CSV or XLSX; max 10 MB)")}</label><input id="secureFile" name="file" type="file" required></div><div class="form-grid"><div class="field"><label>${tr("Related record type")}</label><select name="entity_type"><option value="">${tr("General")}</option><option value="customer">${title("customer")}</option><option value="project">${title("project")}</option><option value="employee">${title("employee")}</option></select></div><div class="field"><label>${tr("Related record ID")}</label><input name="entity_id"></div><div class="field"><label>${tr("Minimum access role")}</label><select name="access_role"><option value="employee">${title("employee")}</option><option value="manager">${title("manager")}</option><option value="administrator">${title("administrator")}</option></select></div></div><div class="modal-actions"><button type="button" class="btn secondary" onclick="$('#modal').remove()">${tr("Cancel")}</button><button class="btn">${tr("Upload securely")}</button></div></form></div>`,
@@ -1929,7 +1945,7 @@ async function uploadFile(e) {
         access_role: form.access_role.value,
       }),
     });
-    $("#modal").remove();
+    form.parentElement.remove();
     toast(tr("File uploaded"));
     render();
   } catch (error) {
@@ -2411,6 +2427,7 @@ async function tableView() {
     const x = await api(
       `/${current}?page=${page}&limit=20&search=${encodeURIComponent(search)}`,
     );
+    if (!el.isConnected) return;
     // The last page is empty after its last record was deleted.
     if (!x.data.length && page > 1) {
       page = Math.max(1, x.pagination.pages);
@@ -2475,7 +2492,8 @@ function toggleRowSelect(id, checked) {
   updateBulkBar();
 }
 async function bulkDelete() {
-  const ids = [...selectedIds];
+  const ids = [...selectedIds],
+    module = current;
   if (!ids.length) return;
   const recordWord =
     lang === "he" ? (ids.length > 1 ? "רשומות" : "רשומה") : `record${ids.length > 1 ? "s" : ""}`;
@@ -2487,7 +2505,7 @@ async function bulkDelete() {
     ))
   )
     return;
-  const failed = await forEachRecord(ids, { method: "DELETE" });
+  const failed = await forEachRecord(ids, { method: "DELETE" }, module);
   if (!failed)
     toast(
       lang === "he"
@@ -2496,8 +2514,8 @@ async function bulkDelete() {
     );
 }
 // One refused record must not hide what happened to the others: all are tried, then the table is reloaded.
-async function forEachRecord(ids, request) {
-  const results = await Promise.allSettled(ids.map((id) => api(`/${current}/${id}`, request))),
+async function forEachRecord(ids, request, module = current) {
+  const results = await Promise.allSettled(ids.map((id) => api(`/${module}/${id}`, request))),
     failed = results.filter((x) => x.status === "rejected");
   if (failed.length)
     toast(
@@ -2610,9 +2628,11 @@ function openEdit(id) {
 }
 let formOpening = false;
 async function openForm(record) {
-  // A second click while the VAT rate loads would lay an empty form over the working one.
-  if (formOpening) return;
-  const m = modules[current],
+  // A second click while the VAT rate loads, or a search while a form is open, would lay a second form over the working one.
+  if (formOpening || $("#modal")) return;
+  // The form can stay open while another screen is shown: it is saved to the list it was opened from.
+  const module = current,
+    m = modules[module],
     fields = m.fields || [];
   // A new invoice, quote or transaction starts with today's date and the VAT rate from the business settings.
   const defaults = {};
@@ -2623,16 +2643,18 @@ async function openForm(record) {
     try {
       defaults.vat_rate = (await api("/vat-rate")).vat_rate;
     } catch (e) {
-      return toast(e.message);
+      if (current === module) toast(e.message);
+      return;
     } finally {
       formOpening = false;
     }
-    if (modules[current] !== m) return;
+    if (current !== module) return;
   }
   document.body.insertAdjacentHTML(
     "beforeend",
     `<div class="modal-backdrop" id="modal"><form class="modal" id="recordForm"><div class="card-head"><div><span class="eyebrow">${record ? tr("Update") : tr("Create")}</span><h2>${lang === "he" ? `${title(m.label)} – ${record ? "עריכה" : "חדש"}` : `${record ? "Edit" : "New"} ${m.label.replace(/s$/, "")}`}</h2></div><button type="button" class="icon-btn" aria-label="${tr("Close")}" onclick="$('#modal').remove()">×</button></div><div class="form-grid">${fields.filter((f) => f !== "mime_type").map((f) => inputField(f, record ? (record[f] ?? null) : defaults[f])).join("")}</div><div class="modal-actions"><button type="button" class="btn secondary" onclick="$('#modal').remove()">${tr("Cancel")}</button><button class="btn">${record ? tr("Save changes") : tr("Create record")}</button></div></form></div>`,
   );
+  const box = $("#modal");
   if (current === "invoices" || current === "quotes") wireVatCalculation(record);
   const readForm = () => {
     const data = Object.fromEntries(new FormData($("#recordForm")));
@@ -2691,19 +2713,19 @@ async function openForm(record) {
       // Only what was changed here: a colleague may have marked the invoice paid while this form was open.
       const changed = (k) => JSON.stringify(data[k]) !== JSON.stringify(opened[k]),
         // They add up only together.
-        amounts = current === "payroll" ? ["base_salary", "bonuses", "deductions", "tax", "net_salary"] : ["subtotal", "vat_rate", "vat_amount", "total"],
+        amounts = module === "payroll" ? ["base_salary", "bonuses", "deductions", "tax", "net_salary"] : ["subtotal", "vat_rate", "vat_amount", "total"],
         amountsChanged = amounts.some(changed);
       data = Object.fromEntries(Object.entries(data).filter(([k]) => changed(k) || (amountsChanged && amounts.includes(k))));
-      if (!Object.keys(data).length) return $("#modal").remove();
+      if (!Object.keys(data).length) return box.remove();
     }
     const save = $("#recordForm .modal-actions .btn:not(.secondary)");
     save.disabled = true;
     try {
-      await api(`/${current}${record ? "/" + record.id : ""}`, {
+      await api(`/${module}${record ? "/" + record.id : ""}`, {
         method: record ? "PATCH" : "POST",
         body: JSON.stringify(data),
       });
-      $("#modal").remove();
+      box.remove();
       toast(record ? tr("Record updated") : tr("Record created"));
       render();
     } catch (e) {
@@ -2966,8 +2988,10 @@ function promptPasswordForm(title, description, onSubmit) {
   });
 }
 async function inviteUser() {
+  const module = current;
   try {
     const roles = await api("/auth/roles");
+    if (current !== module) return;
     const data = await promptForm(tr("Invite a new user"), [
       { name: "name", label: tr("Full name"), required: true },
       { name: "email", label: tr("Email"), type: "email", required: true },
@@ -2990,10 +3014,11 @@ async function inviteUser() {
   }
 }
 async function removeRecord(id) {
+  const module = current;
   if (!(await confirmDialog(tr("Delete this record? This action is logged."))))
     return;
   try {
-    await api(`/${current}/${id}`, { method: "DELETE" });
+    await api(`/${module}/${id}`, { method: "DELETE" });
     toast(tr("Record deleted"));
     render();
   } catch (e) {
@@ -3042,6 +3067,7 @@ async function globalSearch(e) {
   }
   try {
     const x = await api("/search?q=" + encodeURIComponent(q));
+    if (e.target.value.trim() !== q) return;
     box.innerHTML = x.length
       ? x
           .map(
@@ -3061,13 +3087,15 @@ async function goToSearchResult(type, id) {
   search = "";
   $(".sidebar")?.classList.remove("open");
   if (type === "customers") return customer360(id);
-  await render();
-  if (type === "documents" || !may("update")) return;
+  const shown = render(),
+    el = $("#content");
+  await shown;
+  if (!el.isConnected || type === "documents" || !may("update")) return;
   try {
     const x = await api(`/${type}?id=${encodeURIComponent(id)}`);
-    if (x.data[0]) openForm(x.data[0]);
+    if (el.isConnected && x.data[0]) openForm(x.data[0]);
   } catch (e) {
-    toast(e.message);
+    if (el.isConnected) toast(e.message);
   }
 }
 function openModule(k) {
@@ -3101,13 +3129,14 @@ function toggleLanguage() {
   else if ($("#loginForm")) loginView();
 }
 async function exportCsv() {
+  const module = current;
   try {
-    const r = await authFetch(`/export/${current}.csv`);
+    const r = await authFetch(`/export/${module}.csv`);
     if (!r.ok) throw Error(tr("Export failed"));
     const blob = await r.blob(),
       a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = current + ".csv";
+    a.download = module + ".csv";
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     toast(tr("CSV exported"));
@@ -3294,6 +3323,7 @@ function openCommandPalette() {
     paletteSearchTimer = setTimeout(async () => {
       try {
         const results = await api("/search?q=" + encodeURIComponent(q));
+        if (!input.isConnected || input.value.trim() !== q) return;
         paletteItems = [
           ...staticMatches,
           ...results.map((r) => ({
