@@ -354,7 +354,6 @@ app.get("/sitemap.xml", (req, res) => {
     { path: "/contact", priority: "0.9" },
     { path: "/about", priority: "0.7" },
     { path: "/process", priority: "0.6" },
-    { path: "/certifications", priority: "0.6" },
     { path: "/accessibility", priority: "0.3" },
   ];
   const lastmod = now().slice(0, 10);
@@ -405,10 +404,14 @@ app.get("/accessibility", (req, res) => {
   res.setHeader("Cache-Control", "no-cache");
   res.sendFile(path.join(__dirname, "..", "public", "accessibility.html"));
 });
+// The licences page held only examples and is gone; addresses saved by search engines lead home.
+app.get("/certifications", (req, res) => {
+  res.setHeader("Cache-Control", "no-cache");
+  res.redirect(301, "/");
+});
 const PAGE_TITLES = {
   "/about": "About",
   "/process": "Process",
-  "/certifications": "Certifications",
   "/contact": "Contact",
 };
 const DAY_ABBR = {
@@ -462,7 +465,6 @@ const PAGE_HEAD_TITLES = {
   "/": "Greece | כוח אדם והחזקה",
   "/about": "אודות | Greece",
   "/process": "תהליך העבודה | Greece",
-  "/certifications": "תעודות והסמכות | Greece",
   "/contact": "צור קשר | Greece",
 };
 app.use((req, res) => {

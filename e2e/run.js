@@ -54,7 +54,7 @@ const clickSubmit = (page) =>
     assert.ok(
       await page.evaluate(() =>
         [...document.scripts].some((script) =>
-          script.src.includes("/assets/index-B83c03c98.js"),
+          script.src.includes("/assets/index-B83c03c98-r2.js"),
         ),
       ),
       "The original homepage bundle is not loaded",
@@ -136,7 +136,6 @@ const clickSubmit = (page) =>
     for (const route of [
       "/about",
       "/contact",
-      "/certifications",
       "/process",
     ]) {
       const routePage = await browser.newPage(),
@@ -368,6 +367,22 @@ const clickSubmit = (page) =>
       await closed();
       await p.waitForFunction(() => document.activeElement.closest("nav.fixed"), { timeout: 5000 });
     });
+    // Settings can be empty: the footer then leaves the detail out, and the rest of the page keeps working.
+    const businessUrl = "GET" + base + "/api/v1/public/business", realBusiness = await answers[businessUrl];
+    const noDetails = Object.fromEntries(Object.keys(JSON.parse(realBusiness.body)).map((k) => [k, ""]));
+    for (const [name, business, lines] of [["missing", {}, 0], ["empty", noDetails, 0], ["only a name and hours", { company_name: "Example Ltd", hours: "א׳-ה׳ 08:00-18:00" }, 2]]) {
+      answers[businessUrl] = { ...realBusiness, body: JSON.stringify(business) };
+      await detail(`business details ${name}`, "/", async (p) => {
+        const errors = [];
+        p.on("pageerror", (e) => /localStorage/.test(e.message) || errors.push(e.message));
+        await language(p, "EN");
+        await p.waitForFunction(() => document.title === "GREECE | Staffing & Maintenance", { timeout: 5000 });
+        assert.equal(await p.evaluate(() => document.querySelector("[data-business-info]")?.children.length || 0), lines);
+        assert.deepEqual(await p.$$eval("a[href]", (all) => all.map((a) => a.getAttribute("href")).filter((h) => /^(tel|mailto):(undefined|null)?$/.test(h))), []);
+        assert.deepEqual(errors, []);
+      });
+    }
+    answers[businessUrl] = realBusiness;
     await detail("the arrow on /process points forward in English and Russian", "/process", async (p) => {
       for (const code of ["en", "ru"]) {
         await p.evaluate((c) => localStorage.setItem("app_lang", c), code);
@@ -403,6 +418,31 @@ const clickSubmit = (page) =>
     });
     assert.deepEqual(faults, [], "public page details");
     console.log("✓ Public page details: gallery, one application at a time, long texts, foreign numbers, keyboard menu");
+
+    // What a visitor reads, in three languages: no example licence, certificate, counter or recommendation, and no link to them.
+    const { findClaims } = require("../test/example-claims");
+    for (const code of ["he", "en", "ru"]) {
+      const context = await browser.createBrowserContext(), p = await context.newPage();
+      await p.setRequestInterception(true);
+      p.on("request", (r) => (r.url().includes("/api/") ? shared(r) : r.continue()));
+      for (const path of ["/", "/about", "/process", "/contact"]) {
+        await p.goto(base + path, { waitUntil: "networkidle0" });
+        await p.evaluate((c) => localStorage.setItem("app_lang", c), code);
+        await p.reload({ waitUntil: "networkidle0" });
+        assert.equal(await p.evaluate(() => document.documentElement.lang), code);
+        if (path === "/") {
+          await p.click("nav.fixed button"); // the side menu, with all its entries
+          await p.waitForSelector("aside.fixed");
+          assert.equal(await p.$$eval("#faq .flex-wrap button", (b) => b.length), 2);
+        }
+        const texts = await p.evaluate(() => [document.title, document.body.innerText, ...[...document.querySelectorAll("[aria-label],[alt],meta[content]")].map((x) => x.getAttribute("aria-label") || x.getAttribute("alt") || x.content || "")].join("\n"));
+        assert.deepEqual(findClaims(texts), [], `${code} ${path}`);
+        const dead = await p.evaluate(() => [...document.querySelectorAll("a[href]")].map((a) => a.getAttribute("href")).filter((h) => /certifications|testimonials/.test(h) || (/^\/?#/.test(h) && location.pathname === "/" && !document.getElementById(h.split("#")[1]))));
+        assert.deepEqual(dead, [], `${code} ${path}: links that lead nowhere`);
+      }
+      await context.close();
+    }
+    console.log("✓ No example licences, certificates, counters or recommendations in three languages");
 
     const statementPage = await browser.newPage();
     await statementPage.setViewport({ width: 360, height: 740 });
