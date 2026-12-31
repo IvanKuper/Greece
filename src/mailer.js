@@ -56,6 +56,11 @@ async function buildTransport(options={}){
   });
 }
 async function client(options={}){if(!configuredSMTP())return null;return buildTransport(options)}
+// A company name with a quote mark (בע"מ) or an @ breaks the "name <address>" text, so SMTP gets the two apart.
+function smtpMail(mail){
+  const m=/^(.*)<([^<>]+)>\s*$/.exec(String(mail.from||''));
+  return m?{...mail,from:{name:m[1].trim().replace(/^"(.*)"$/,'$1'),address:m[2].trim()}}:mail;
+}
 function isGmailTimeoutError(error){
   if(!error) return false;
   const code=String(error.code||'').toUpperCase();
@@ -82,7 +87,7 @@ async function sendMailWithFallback(mailOptions){
         try{
           const smtpTransport=await client();
           if(smtpTransport){
-            const result=await smtpTransport.sendMail(mailOptions);
+            const result=await smtpTransport.sendMail(smtpMail(mailOptions));
             return {sent:true,messageId:result.messageId||null,info:result};
           }
         }catch(smtpError){
@@ -95,7 +100,7 @@ async function sendMailWithFallback(mailOptions){
   const c=await client();
   if(!c) return {sent:false,reason:'SMTP_NOT_CONFIGURED'};
   try{
-    const result=await c.sendMail(mailOptions);
+    const result=await c.sendMail(smtpMail(mailOptions));
     return {sent:true,messageId:result.messageId||null,info:result};
   }catch(error){
     if(process.env.SMTP_HOST==='smtp.gmail.com' && isGmailTimeoutError(error)){
@@ -105,7 +110,7 @@ async function sendMailWithFallback(mailOptions){
         fallbackOptions.host=address;
       }catch(_){/* fall back to hostname if IPv4 lookup fails */}
       const fallback=await client(fallbackOptions);
-      const result=await fallback.sendMail(mailOptions);
+      const result=await fallback.sendMail(smtpMail(mailOptions));
       return {sent:true,messageId:result.messageId||null,info:result};
     }
     return {sent:false,reason:'SMTP_ERROR',error:error.message};

@@ -104,8 +104,10 @@ test("old leave requests that were stored for everyone are shown to nobody", asy
 test("a visitor's request that could not be saved shows in monitoring", async () => {
   const r = await s.send("POST", "/public/applications", { job_id: "gone", full_name: "Visitor", phone: "050-0000000", email: "v@example.com" });
   assert.equal(r.status, 400);
-  await new Promise((done) => setTimeout(done, 100));
-  assert.equal((await db.prepare("SELECT count(*) n FROM monitoring_events WHERE event_type='unhandled_error'").get()).n > 0, true);
+  // Written after the answer, so a slow computer needs a moment
+  const saved = async () => (await db.prepare("SELECT count(*) n FROM monitoring_events WHERE event_type='unhandled_error'").get()).n > 0;
+  for (let i = 0; i < 100 && !(await saved()); i++) await new Promise((done) => setTimeout(done, 30));
+  assert.equal(await saved(), true);
 });
 
 test("messages to customers go out only from roles that manage customers", async () => {
